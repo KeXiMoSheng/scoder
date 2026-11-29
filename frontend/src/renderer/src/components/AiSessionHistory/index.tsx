@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Check, Download, Minus, Search, Trash2, X } from 'lucide-react'
 import { Button } from '../ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table'
+import { matchesKeyword, normalizeKeyword } from '../../lib/keywordSearch'
 import { cn } from '../../lib/utils'
 import type { AiSessionHistoryProps } from './types'
 
@@ -95,15 +96,15 @@ export default function AiSessionHistory({
   // 批量删除进行中（等主进程确认框）：期间禁用按钮，避免重复提交
   const [deleting, setDeleting] = useState(false)
 
-  // 与模型检索同一口径：trim + 小写后整串连续包含，多余空格不折叠、顺序不可换
-  const keyword = query.trim().toLowerCase()
+  // 与模型检索共用 lib/keywordSearch：trim + 小写后整串连续包含
+  const keyword = normalizeKeyword(query)
   const trimmedQuery = query.trim()
   // 检索结果：没有关键词时就是完整列表
   const visible = useMemo(
     () =>
       keyword.length === 0
         ? ordered
-        : ordered.filter((session) => session.title.toLowerCase().includes(keyword)),
+        : ordered.filter((session) => matchesKeyword([session.title], keyword)),
     [keyword, ordered]
   )
 

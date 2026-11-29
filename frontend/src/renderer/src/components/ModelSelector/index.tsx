@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, Pencil, Search, X } from 'lucide-react'
 import { formatContextWindow } from '@shared/ai/context'
 import type { ModelConfig } from '@shared/model-config/types'
+import { matchesKeyword, normalizeKeyword } from '../../lib/keywordSearch'
 import { cn } from '../../lib/utils'
 import { CallSettingsFields } from '../ModelCallSettings'
 import { Button } from '../ui/button'
@@ -15,14 +16,6 @@ const LIST_MAX_HEIGHT = 'min(20rem,var(--radix-popover-content-available-height)
 /** 模型行右侧摘要：窗口 · 思考深度 */
 function callSummary(model: ModelConfig): string {
   return `${formatContextWindow(model.contextWindow)} · ${model.reasoningEffort}`
-}
-
-/** 显示名与模型名都参与搜索，大小写不敏感 */
-function matchesKeyword(model: ModelConfig, keyword: string): boolean {
-  return (
-    model.displayName.toLowerCase().includes(keyword) ||
-    model.modelName.toLowerCase().includes(keyword)
-  )
 }
 
 /**
@@ -52,10 +45,13 @@ export default function ModelSelector({
 
   const selectedModel = models.find((model) => model.id === selectedModelId) ?? null
 
-  const keyword = query.trim().toLowerCase()
+  // 检索口径来自 lib/keywordSearch：与历史会话、模型设置共用同一份实现
+  const keyword = normalizeKeyword(query)
   const visibleModels = useMemo(
     () =>
-      keyword.length === 0 ? models : models.filter((model) => matchesKeyword(model, keyword)),
+      keyword.length === 0
+        ? models
+        : models.filter((model) => matchesKeyword([model.displayName, model.modelName], keyword)),
     [keyword, models]
   )
   // 过滤后列表可能变短：高亮行收敛到最后一个可见项，避免指向不存在的行

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Download, Plus, Search, Trash2, X } from 'lucide-react'
 import { extractErrorMessage } from '../../lib/errorMessage'
+import { matchesKeyword, normalizeKeyword } from '../../lib/keywordSearch'
 import ModelConfigCard from '../ModelConfigCard'
 import ModelConfigForm from '../ModelConfigForm'
 import { Button } from '../ui/button'
@@ -21,16 +22,15 @@ export default function ModelSettings({ onOpenImport }: ModelSettingsProps): Rea
   const [deletingAll, setDeletingAll] = useState(false)
   const [query, setQuery] = useState('')
 
-  const keyword = query.trim().toLowerCase()
+  // 检索口径来自 lib/keywordSearch：与历史会话、模型选择器共用同一份实现
+  const keyword = normalizeKeyword(query)
   // 搜索同时匹配显示名与模型名；为空时原样展示全部配置
   const visibleConfigs = useMemo(() => {
     if (keyword.length === 0) {
       return configs
     }
-    return configs.filter(
-      (config) =>
-        config.displayName.toLowerCase().includes(keyword) ||
-        config.modelName.toLowerCase().includes(keyword)
+    return configs.filter((config) =>
+      matchesKeyword([config.displayName, config.modelName], keyword)
     )
   }, [configs, keyword])
 
