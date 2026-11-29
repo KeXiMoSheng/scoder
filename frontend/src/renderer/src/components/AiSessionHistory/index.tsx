@@ -68,30 +68,10 @@ function SelectionBox({
 }
 
 /**
- * 把查询词切成关键词：空白分隔、统一小写，每个关键词都要作为连续字串命中标题。
- * 多个关键词之间是「与」的关系，顺序不限，方便先按主题词再按细节缩小范围。
- */
-function queryTokens(query: string): string[] {
-  return query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((token) => token.length > 0)
-}
-
-/**
- * 标题是否命中全部关键词：每个关键词都要作为连续字串出现在标题里。
- * 跳字（子序列）不算命中，避免只输入一个「会」就匹配出大半个列表。
- */
-function matchesTokens(title: string, tokens: readonly string[]): boolean {
-  const haystack = title.toLowerCase()
-  return tokens.every((token) => haystack.includes(token))
-}
-
-/**
  * 对话历史弹层：以表格展示会话标题（左）、最后活动时间与导出/删除入口（右）。
  * 点击任意行打开该会话；导出与删除按钮单独点击、不会触发行切换。
- * 顶部可按标题做连续字串检索；每行带复选框，配合表头全选可多选后批量导出或批量删除。
+ * 顶部可按标题检索，口径与模型检索一致（trim + 小写后整串连续包含）；
+ * 每行带复选框，配合表头全选可多选后批量导出或批量删除。
  */
 export default function AiSessionHistory({
   sessions,
@@ -115,15 +95,16 @@ export default function AiSessionHistory({
   // 批量删除进行中（等主进程确认框）：期间禁用按钮，避免重复提交
   const [deleting, setDeleting] = useState(false)
 
-  const tokens = useMemo(() => queryTokens(query), [query])
+  // 与模型检索同一口径：trim + 小写后整串连续包含，多余空格不折叠、顺序不可换
+  const keyword = query.trim().toLowerCase()
   const trimmedQuery = query.trim()
   // 检索结果：没有关键词时就是完整列表
   const visible = useMemo(
     () =>
-      tokens.length === 0
+      keyword.length === 0
         ? ordered
-        : ordered.filter((session) => matchesTokens(session.title, tokens)),
-    [ordered, tokens]
+        : ordered.filter((session) => session.title.toLowerCase().includes(keyword)),
+    [keyword, ordered]
   )
 
   // 实际选中的会话 id（按当前展示顺序）；历史刷新后失效的 id 不参与统计与批量操作
@@ -206,7 +187,7 @@ export default function AiSessionHistory({
           <p className="m-0 px-3 py-4 text-center text-dim">还没有历史会话</p>
         ) : (
           <>
-            {/* 标题检索：空白分隔的多个关键词都要按连续字串命中；空的检索词即完整列表 */}
+            {/* 标题检索：整串连续字串匹配（与模型检索同一口径）；空的检索词即完整列表 */}
             <div className="flex items-center gap-1.5 border-b border-line px-2 py-1">
               <Search className="size-3.5 shrink-0 text-dim" />
               <input
