@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Download, Plus, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Download, Plus, Search, Trash2, X } from 'lucide-react'
 import { extractErrorMessage } from '../../lib/errorMessage'
 import ModelConfigCard from '../ModelConfigCard'
 import ModelConfigForm from '../ModelConfigForm'
 import { Button } from '../ui/button'
+import { Input } from '../ui/input'
 import { Skeleton } from '../ui/skeleton'
 import type { ModelConfig, ModelConfigInput } from '@shared/model-config/types'
 import type { ModelEditorState, ModelSettingsProps } from './types'
@@ -18,6 +19,20 @@ export default function ModelSettings({ onOpenImport }: ModelSettingsProps): Rea
   const [error, setError] = useState<string | null>(null)
   const [editor, setEditor] = useState<ModelEditorState>(null)
   const [deletingAll, setDeletingAll] = useState(false)
+  const [query, setQuery] = useState('')
+
+  const keyword = query.trim().toLowerCase()
+  // 搜索同时匹配显示名与模型名；为空时原样展示全部配置
+  const visibleConfigs = useMemo(() => {
+    if (keyword.length === 0) {
+      return configs
+    }
+    return configs.filter(
+      (config) =>
+        config.displayName.toLowerCase().includes(keyword) ||
+        config.modelName.toLowerCase().includes(keyword)
+    )
+  }, [configs, keyword])
 
   /** 首屏加载：在异步回调中更新状态，避免 effect 内同步触发级联渲染 */
   useEffect(() => {
@@ -162,6 +177,42 @@ export default function ModelSettings({ onOpenImport }: ModelSettingsProps): Rea
         </div>
       ) : null}
 
+      {!loading && configs.length > 0 ? (
+        <div className="flex items-center gap-3">
+          <div className="relative w-full max-w-xs">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-dim"
+              aria-hidden="true"
+            />
+            <Input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="按模型名称搜索…"
+              aria-label="按模型名称搜索"
+              autoComplete="off"
+              spellCheck={false}
+              className="h-8 pr-8 pl-8 text-[12px]"
+            />
+            {query.length > 0 ? (
+              <button
+                type="button"
+                className="absolute top-1/2 right-1 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[3px] border-none bg-transparent p-0 text-dim transition-colors hover:bg-hover hover:text-fg"
+                aria-label="清空搜索"
+                title="清空搜索"
+                onClick={() => setQuery('')}
+              >
+                <X className="size-3" />
+              </button>
+            ) : null}
+          </div>
+          {keyword.length > 0 ? (
+            <span className="shrink-0 text-[11px] text-dim">
+              找到 {visibleConfigs.length} 个模型
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
       {loading ? (
         <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
           {Array.from({ length: SKELETON_COUNT }, (_, index) => (
@@ -179,9 +230,20 @@ export default function ModelSettings({ onOpenImport }: ModelSettingsProps): Rea
             添加模型
           </Button>
         </div>
+      ) : visibleConfigs.length === 0 ? (
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-line px-6 py-12 text-center">
+          <p className="text-fg">没有匹配「{query.trim()}」的模型</p>
+          <p className="max-w-sm leading-[1.6] text-dim">
+            试试其他关键词，或清空搜索查看全部模型。
+          </p>
+          <Button type="button" variant="outline" onClick={() => setQuery('')}>
+            <X />
+            清空搜索
+          </Button>
+        </div>
       ) : (
         <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {configs.map((config) => (
+          {visibleConfigs.map((config) => (
             <ModelConfigCard
               key={config.id}
               config={config}
