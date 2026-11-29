@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type {
   AiSessionExportResult,
+  AiSessionsDeleteResult,
   AiSessionsExportResult,
   AiSessionSummary
 } from '../../../shared/ai/types'
@@ -55,6 +56,11 @@ export interface AiSessionsApi {
   applyServerTitle: (id: string, title: string) => void
   /** 删除会话（磁盘日志一并删除；用户取消时无变化） */
   remove: (id: string) => void
+  /**
+   * 批量删除会话：主进程只弹一次确认框，磁盘日志一并删除。
+   * 没有可删目标时返回 null；用户取消时返回 canceled 且不做任何改动。
+   */
+  removeMany: (ids: string[]) => Promise<AiSessionsDeleteResult | null>
   /** 导出会话日志：主进程弹出目录选择框并复制 jsonl，结果交给调用方展示 */
   exportSession: (id: string) => Promise<AiSessionExportResult>
   /** 批量导出会话日志：目录选择框只弹一次，与单条导出同一套参数 */
@@ -385,6 +391,34 @@ export function useAiSessions(projectPath: string | null): AiSessionsApi {
   )
 
   /**
+   * 批量删除会话：主进程只弹一次确认框，结果里带回真正删掉的 id。
+   * 界面只移除主进程确认删除的那些，正在执行而跳过的会话仍留在列表里。
+   */
+  const removeMany = useCallback(
+    async (ids: string[]): Promise<AiSessionsDeleteResult | null> => {
+      if (projectPath === null || ids.length === 0) {
+        return null
+      }
+      const result = await window.api.ai.deleteSessions(projectPath, ids)
+      if (result.status === 'canceled' || result.deleted.length === 0) {
+        return result
+      }
+      const deleted = new Set(result.deleted)
+      setState((previous) => {
+        if (previous.projectPath !== projectPath) {
+          return previous
+        }
+        return removeMatching(
+          { ...previous, history: previous.history.filter((session) => !deleted.has(session.id)) },
+          (session) => deleted.has(session.id)
+        )
+      })
+      return result
+    },
+    [projectPath]
+  )
+
+  /**
    * 导出会话日志：目录选择与复制在主进程完成。
    * 结果（成功路径 / 取消 / 空会话）原样返回，由侧边栏用应用内对话框提示；
    * 复制失败时 Promise 拒绝，同样由调用方提示。
@@ -448,6 +482,7 @@ export function useAiSessions(projectPath: string | null): AiSessionsApi {
     rename,
     applyServerTitle,
     remove,
+    removeMany,
     exportSession,
     exportSessions,
     close,

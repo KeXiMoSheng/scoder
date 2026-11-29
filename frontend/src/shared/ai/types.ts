@@ -475,6 +475,23 @@ export type AiSessionsExportResult =
   | { status: 'canceled' }
   | { status: 'empty' }
 
+/** 批量删除里没有删掉的会话及原因（例如本轮对话仍在执行） */
+export interface AiSessionDeleteSkip {
+  /** 没有删除的会话 id */
+  id: string
+  /** 面向用户的原因说明 */
+  reason: string
+}
+
+/**
+ * 批量删除会话日志的结果：
+ * - deleted：用户确认后真正删掉的会话 id；skipped 为没能删除的会话及原因；
+ * - canceled：用户在确认框里取消，磁盘与界面都不变。
+ * 确认框由主进程弹出，与单条删除保持一致。
+ */
+export type AiSessionsDeleteResult =
+  { status: 'deleted'; deleted: string[]; skipped: AiSessionDeleteSkip[] } | { status: 'canceled' }
+
 /** 经 preload 暴露给渲染进程的 AI 能力（白名单方法） */
 export interface AiAPI {
   /** 启动一轮对话；立即返回，后续进展通过 onEvent 推送 */
@@ -526,6 +543,11 @@ export interface AiAPI {
   listSessions: (cwd: string) => Promise<AiSessionSummary[]>
   /** 删除一个会话日志；返回 false 表示用户取消了确认 */
   deleteSession: (cwd: string, id: string) => Promise<boolean>
+  /**
+   * 批量删除会话日志：只弹一次确认框，逐个删除选中会话的日志与改动快照。
+   * 正在执行的一轮对话所在的会话会被跳过，并在结果里说明原因。
+   */
+  deleteSessions: (cwd: string, ids: string[]) => Promise<AiSessionsDeleteResult>
   /** 保存会话标题；autoTitle 为 true 表示仍是自动生成的标题 */
   updateSessionTitle: (cwd: string, id: string, title: string, autoTitle: boolean) => Promise<void>
   /**

@@ -16,6 +16,9 @@ type ExportNotice =
   | { kind: 'exported'; path: string }
   | { kind: 'exportedMany'; dir: string; firstPath: string; count: number; skipped: number }
 
+/** 批量删除后的提示：只在有会话没删掉时出现，全部成功就安静地收起来 */
+type DeleteNotice = { kind: 'info' | 'error'; message: string; detail: string }
+
 /**
  * 右侧 AI 边栏：
  * 顶部工具栏（新建会话 / 对话历史）+ 会话标签栏 + 对话区 + 底部输入区。
@@ -45,6 +48,7 @@ export default function AiSidebar({
     refreshHistory,
     rename,
     remove,
+    removeMany,
     exportSession,
     exportSessions,
     close,
@@ -54,6 +58,8 @@ export default function AiSidebar({
   const [historyOpen, setHistoryOpen] = useState(false)
   // 导出结果提示：用应用内对话框展示，原生弹窗不跟随应用主题
   const [exportNotice, setExportNotice] = useState<ExportNotice | null>(null)
+  // 批量删除的结果提示：只有部分会话没删掉时才展示
+  const [deleteNotice, setDeleteNotice] = useState<DeleteNotice | null>(null)
   // 正在重命名的会话 id；null 表示未打开重命名对话框
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const renamingSession = renamingId
@@ -91,6 +97,7 @@ export default function AiSidebar({
   )
 
   const closeExportNotice = useCallback((): void => setExportNotice(null), [])
+  const closeDeleteNotice = useCallback((): void => setDeleteNotice(null), [])
 
   /**
    * 导出会话：目录选择由主进程弹出，结果用应用内对话框提示。
@@ -144,6 +151,46 @@ export default function AiSidebar({
         })
     },
     [exportSessions]
+  )
+
+  /**
+   * 批量删除选中的历史会话：确认框由主进程弹出（与单条删除一致）。
+   * 有会话没删掉（正在执行或写入失败）时用应用内对话框说明原因；
+   * 全部删除成功则不再打扰，历史列表里的行已经消失。
+   */
+  const handleDeleteMany = useCallback(
+    async (ids: string[]): Promise<boolean> => {
+      try {
+        const result = await removeMany(ids)
+        if (result === null || result.status === 'canceled') {
+          return false
+        }
+        if (result.skipped.length > 0) {
+          // 同一原因只说一次：多个会话同时执行时不必重复同一句话
+          const reasons = [...new Set(result.skipped.map((item) => item.reason))].join('；')
+          setDeleteNotice({
+            kind: 'info',
+            message:
+              result.deleted.length > 0
+                ? `已删除 ${result.deleted.length} 个会话`
+                : '选中的会话没有删除',
+            detail:
+              result.deleted.length > 0
+                ? `另有 ${result.skipped.length} 个会话未删除（${reasons}），仍保留在列表中。已删除的会话无法恢复。`
+                : `${result.skipped.length} 个会话未删除：${reasons}。`
+          })
+        }
+        return result.deleted.length > 0
+      } catch (error) {
+        setDeleteNotice({
+          kind: 'error',
+          message: '批量删除会话失败',
+          detail: error instanceof Error ? error.message : String(error)
+        })
+        return false
+      }
+    },
+    [removeMany]
   )
 
   /** 在系统文件管理器中定位导出文件；失败时就地改为错误提示 */
@@ -209,6 +256,7 @@ export default function AiSidebar({
             activeId={activeId}
             onSelect={handleSelectHistory}
             onDelete={remove}
+            onDeleteMany={handleDeleteMany}
             onExport={handleExport}
             onExportMany={handleExportMany}
             onClose={() => setHistoryOpen(false)}
@@ -248,6 +296,16 @@ export default function AiSidebar({
             setRenamingId(null)
           }}
           onCancel={() => setRenamingId(null)}
+        />
+      ) : null}
+      {deleteNotice ? (
+        <MessageDialog
+          title="删除会话"
+          tone={deleteNotice.kind === 'error' ? 'error' : 'info'}
+          message={deleteNotice.message}
+          detail={deleteNotice.detail}
+          actions={[{ label: '好', primary: true, onClick: closeDeleteNotice }]}
+          onClose={closeDeleteNotice}
         />
       ) : null}
       {exportNotice ? (

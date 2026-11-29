@@ -74,6 +74,8 @@ const ai: AiAPI = {
     ipcRenderer.invoke(AI_CHANNELS.saveReview, cwd, sessionId, review),
   deleteSession: (cwd: string, id: string) =>
     ipcRenderer.invoke(AI_CHANNELS.deleteSession, cwd, id),
+  deleteSessions: (cwd: string, ids: string[]) =>
+    ipcRenderer.invoke(AI_CHANNELS.deleteSessions, cwd, ids),
   updateSessionTitle: (cwd: string, id: string, title: string, autoTitle: boolean) =>
     ipcRenderer.invoke(AI_CHANNELS.updateSessionTitle, cwd, id, title, autoTitle),
   exportSession: (cwd: string, id: string) =>
