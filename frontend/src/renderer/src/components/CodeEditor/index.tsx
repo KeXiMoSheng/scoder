@@ -1160,7 +1160,10 @@ export default function CodeEditor({
   const editorHidden = previewVisible && viewMode === 'preview' && !errorMessage
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    // min-w-0 不可省略：本组件是编辑器列里的一个 flex 子项，默认 min-width:auto
+    // 会取内容的 min-content 宽度（预览正文里最宽的代码行/表格可达 800px），
+    // 于是整块编辑器连同预览都撑出编辑器列，盖住右侧 AI 边栏。
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {previewable ? (
         <div className="flex h-8 shrink-0 items-center gap-0.5 border-b border-line bg-elevated px-1.5">
           {VIEW_MODES.map((item) => (
@@ -1207,7 +1210,7 @@ export default function CodeEditor({
           </div>
         </div>
       ) : null}
-      <div ref={splitAreaRef} className="flex min-h-0 flex-1">
+      <div ref={splitAreaRef} className="flex min-h-0 min-w-0 flex-1">
         <div
           className={cn(
             'relative min-h-0 min-w-0 flex-1 overflow-hidden',
@@ -1270,8 +1273,10 @@ export default function CodeEditor({
                 onResize={handleSplitResize}
               />
             ) : null}
+            {/* overflow-hidden：预览正文（超宽代码块、表格、SVG）只在窗格内滚动，
+                不越过窗格边界画到旁边的 AI 边栏上 */}
             <div
-              className="relative flex min-h-0 min-w-0 flex-1"
+              className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
               style={
                 previewable && viewMode === 'split' ? { flex: `${1 - splitRatio} 1 0%` } : undefined
               }
