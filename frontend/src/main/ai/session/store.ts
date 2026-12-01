@@ -33,7 +33,7 @@ import {
   type SessionEventInput,
   type SessionLogContent
 } from './types'
-import { imageRefsOf, modelTextOf, textOf } from './view'
+import { imageRefsOf, modelTextOf, reasoningTextOf, textOf } from './view'
 
 /** 新建会话的默认标题（首轮由模型润色，用户也可手动改名） */
 export const DEFAULT_TITLE = '新会话'
@@ -455,6 +455,7 @@ async function replay(
       }
       case 'assistant/message': {
         const text = textOf(event.data.content)
+        const reasoning = reasoningTextOf(event.data.content)
         const calls = toolCallsOf(event.data.content)
         // 这条消息之后、下一条消息之前的工具结果；中间允许夹着 step/turn 与标题事件
         const results = new Map<string, Extract<SessionEvent, { type: 'tool/result' }>['data']>()
@@ -479,7 +480,9 @@ async function replay(
         messages.push({
           role: 'assistant',
           content: text.length > 0 ? text : null,
-          ...(answered.length > 0 ? { tool_calls: answered } : {})
+          ...(answered.length > 0 ? { tool_calls: answered } : {}),
+          // 思考过程随消息带上：DeepSeek 在带 tools 的请求里要求原样回传（见 openai.ts 的 requestMessages）
+          ...(reasoning.length > 0 ? { reasoning_content: reasoning } : {})
         })
         for (const call of answered) {
           messages.push({

@@ -48,6 +48,46 @@ function appendText(previous: AiMessageView[], text: string, turn: number | null
   ]
 }
 
+/**
+ * 追加一段思考过程增量。
+ * 思考通常最先流出：直接接在当前最后一个思考条目后面；已经出现正文或工具行时另起一段，
+ * 这样每一步的思考都留在它自己那一步的位置上。
+ */
+function appendReasoning(
+  previous: AiMessageView[],
+  text: string,
+  turn: number | null
+): AiMessageView[] {
+  const last = previous[previous.length - 1]
+  if (last?.kind === 'reasoning') {
+    return [...previous.slice(0, -1), { ...last, text: last.text + text, streaming: true }]
+  }
+  return [
+    ...previous,
+    {
+      kind: 'reasoning',
+      id: nextLiveId('reasoning'),
+      time: Date.now(),
+      ...(turn !== null ? { turn } : {}),
+      text,
+      streaming: true
+    }
+  ]
+}
+
+/**
+ * 给尾部仍在流式的思考段落收尾。
+ * 一步的思考结束后紧接着是正文或工具调用：此时收起行不该继续显示「思考中」，
+ * 否则一轮里前几步的思考会一直闪着流光，直到整轮结束。
+ */
+function closeLastReasoning(previous: AiMessageView[]): AiMessageView[] {
+  const last = previous[previous.length - 1]
+  if (last?.kind !== 'reasoning' || last.streaming !== true) {
+    return previous
+  }
+  return [...previous.slice(0, -1), { ...last, streaming: false }]
+}
+
 /** 某一轮的 AI 文本：只取该轮 assistant 片段，按出现顺序用空行连接 */
 function assistantTextOfTurn(previous: readonly AiMessageView[], turn: number): string {
   return previous
@@ -257,17 +297,24 @@ function applyEvent(
       break
     }
     case 'text-delta': {
-      setMessages((previous) => appendText(previous, event.text, currentTurnRef.current))
+      setMessages((previous) =>
+        appendText(closeLastReasoning(previous), event.text, currentTurnRef.current)
+      )
+      break
+    }
+    case 'reasoning-delta': {
+      setMessages((previous) => appendReasoning(previous, event.text, currentTurnRef.current))
       break
     }
     case 'tool-preparing': {
       // 参数还在流式生成：先摆一行「准备中」，让用户提前看到即将执行哪个工具
       const turn = currentTurnRef.current
-      setMessages((previous) =>
-        previous.some((view) => view.kind === 'tool' && view.callId === event.callId)
-          ? previous
+      setMessages((previous) => {
+        const closed = closeLastReasoning(previous)
+        return closed.some((view) => view.kind === 'tool' && view.callId === event.callId)
+          ? closed
           : [
-              ...previous,
+              ...closed,
               {
                 kind: 'tool',
                 id: nextLiveId('tool'),
@@ -279,7 +326,7 @@ function applyEvent(
                 status: 'preparing'
               }
             ]
-      )
+      })
       break
     }
     case 'tool-call': {
@@ -296,14 +343,15 @@ function applyEvent(
         ...(event.card ? { card: event.card } : {})
       }
       setMessages((previous) => {
+        const closed = closeLastReasoning(previous)
         // 同一调用可能已经有一张「准备中」的行：就地升级，不新增一条
-        const index = previous.findIndex(
+        const index = closed.findIndex(
           (view) => view.kind === 'tool' && view.callId === event.callId
         )
         if (index === -1) {
-          return [...previous, message]
+          return [...closed, message]
         }
-        const next = [...previous]
+        const next = [...closed]
         const current = next[index]
         next[index] =
           current.kind === 'tool'
@@ -367,14 +415,20 @@ function applyEvent(
                   files
                 }
               ]
+        // 本轮收尾：思考段落不再流式，行上的进行中提示与流光动画随之停下
+        const settled = withChanges.map((view): AiMessageView =>
+          view.kind === 'reasoning' && view.streaming === true
+            ? { ...view, streaming: false }
+            : view
+        )
         return [
-          ...withChanges,
+          ...settled,
           {
             kind: 'turn-footer',
             id: nextLiveId('turn-footer'),
             time: Date.now(),
             turn: turn ?? 0,
-            text: turn === null ? '' : assistantTextOfTurn(withChanges, turn)
+            text: turn === null ? '' : assistantTextOfTurn(settled, turn)
           }
         ]
       })

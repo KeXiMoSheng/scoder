@@ -325,6 +325,12 @@ export type AiEvent =
   | { type: 'step-start'; step: number }
   | { type: 'text-delta'; text: string }
   /**
+   * 思考过程增量：服务商把推理内容与正文分开返回（DeepSeek 的 reasoning_content、
+   * 部分网关的 reasoning），界面据此实时追加一段「思考」行。
+   * 没有推理内容的模型不会发这个事件。
+   */
+  | { type: 'reasoning-delta'; text: string }
+  /**
    * 工具调用行先以「准备中」出现：模型仍在流式生成参数时，界面就能看到
    * 即将执行哪个工具。callId 与随后的 tool-call 一致，后者把同一行升级为执行中。
    */
@@ -383,6 +389,21 @@ export type AiMessageView =
       text: string
       /** 本轮附加的上下文（文件/目录/选中行）；没有附件时缺省 */
       attachments?: AiAttachmentView[]
+    }
+  /**
+   * 一段思考过程（reasoning）：模型在给出回答或调用工具前流出的推理内容。
+   * 展示上与助手正文分开（默认收起），但同属一步输出，历史重放时按原顺序排在正文之前。
+   */
+  | {
+      kind: 'reasoning'
+      id: string
+      time: number
+      /** 所属轮次：实时条目带上它，历史条目来自 assistant/message 事件 */
+      turn?: number
+      /** 思考全文；流式期间持续追加 */
+      text: string
+      /** 仍在流式生成：行尾显示进行中的提示，收起摘要跟着最新一段走 */
+      streaming?: boolean
     }
   | {
       kind: 'assistant'

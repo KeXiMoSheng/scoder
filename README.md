@@ -10,6 +10,7 @@ scoder（全称 **Super Coder**）是一款本地运行的 AI 编码桌面应用
 ### AI 编码助手
 
 - 兼容 OpenAI `chat/completions` 协议，流式输出，可接入任意 OpenAI 兼容服务或本地模型
+- 思考过程：服务商把推理内容与正文分开返回时（DeepSeek 的 `reasoning_content`、部分网关的 `reasoning`），对话里出现一行「思考」，与工具调用行同高同款；点击整行展开完整推理，流式期间收起行跟随最新一行并显示流光。思考随会话日志保存，重开会话按原顺序回放；带工具的 DeepSeek 请求会把历史 `reasoning_content` 原样回传，其它服务商不发送该字段
 - 模型配置可增删改，支持从远程 `/models` 接口一键导入；可配置上下文窗口档位与思考深度（`reasoning_effort`）
 - 内置工具调用：`read` / `read_image` / `list` / `glob` / `grep` / `bash` / `write` / `edit` / `ask_user_question` / `todo_write`/ `browser_open` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_screenshot` / `browser_close`
 - 主动询问：模型不清楚需求、需要在几个方案里取舍，或即将做不可逆的改动时，调用 `ask_user_question` 提出带选项的问题（支持多问题、多选与自由输入）；多个问题用分页逐题切换，不把整组问题平铺出来，等待回答、已停止和已回答之后都可以翻页回看，本轮暂停并等待用户回答后再继续；问题与回答随工具卡片进入会话日志，重开会话时按原样回放

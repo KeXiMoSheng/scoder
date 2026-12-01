@@ -182,6 +182,8 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
       const prepared = new Set<number>()
       /** 本步已经流出的文本：中止时要作为「中断前缀」落盘 */
       let text = ''
+      /** 本步已经流出的思考过程：与正文分开累积，随 assistant 消息一起落盘 */
+      let reasoning = ''
       /** assistant 消息是否已经落盘（中止结算据此决定要不要补记前缀） */
       let messageRecorded = false
       /** 本步模型请求的工具调用；只有流正常读完后才有值 */
@@ -198,6 +200,10 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
           // 每个 chunk 都自己判一次中止：不依赖适配器有没有把 signal 真正传到连接上，
           // 用户点停止后最多再丢这一帧，不会继续把内容推到界面上
           signal.throwIfAborted()
+          if (delta.reasoning) {
+            reasoning += delta.reasoning
+            emit({ type: 'reasoning-delta', text: delta.reasoning })
+          }
           text += appendDelta(delta, pending, prepared, emit)
           if (delta.usage) {
             stepUsage = delta.usage
@@ -211,15 +217,22 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
           emit({ type: 'context-usage', usage: toContextUsage(stepUsage, model.contextWindow) })
         }
 
-        // 有文本或工具调用才写 assistant 消息；空响应直接结束本轮
-        if (text.length > 0 || toolCalls.length > 0) {
-          messages.push({
-            role: 'assistant',
-            content: text.length > 0 ? text : null,
-            ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {})
-          })
+        // 有文本、思考或工具调用才写 assistant 消息；空响应直接结束本轮
+        if (text.length > 0 || reasoning.length > 0 || toolCalls.length > 0) {
+          // 只有思考、没有正文也没有调用时不进消息序列：空 assistant 消息会让下一次请求变非法
+          if (text.length > 0 || toolCalls.length > 0) {
+            messages.push({
+              role: 'assistant',
+              content: text.length > 0 ? text : null,
+              ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+              ...(reasoning.length > 0 ? { reasoning_content: reasoning } : {})
+            })
+          }
           await sessions.record(request.cwd, request.sessionId, [
-            { type: 'assistant/message', data: { turn, step, content: toBlocks(text, toolCalls) } }
+            {
+              type: 'assistant/message',
+              data: { turn, step, content: toBlocks(reasoning, text, toolCalls) }
+            }
           ])
           messageRecorded = true
         }
@@ -266,6 +279,7 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
         }
         // 用户中止：先把这一步结算成日志自洽的状态，再把中止继续向外传播
         await settleAbortedStep({
+          reasoning,
           text,
           messageRecorded,
           stepUsage,
@@ -340,9 +354,16 @@ async function initialMessages(
   return [systemMessage, ...history, userMessage]
 }
 
-/** 把一步的输出转成落盘内容块：文本在前，工具调用按模型给出的顺序在后 */
-function toBlocks(text: string, toolCalls: readonly ChatToolCall[]): SessionBlock[] {
+/** 把一步的输出转成落盘内容块：思考在最前，随后是正文与工具调用（按模型给出的顺序） */
+function toBlocks(
+  reasoning: string,
+  text: string,
+  toolCalls: readonly ChatToolCall[]
+): SessionBlock[] {
   const blocks: SessionBlock[] = []
+  if (reasoning.length > 0) {
+    blocks.push({ type: 'reasoning', text: reasoning })
+  }
   if (text.length > 0) {
     blocks.push({ type: 'text', text })
   }
@@ -510,6 +531,7 @@ const CANCELED_CALL_TEXT = '用户中止了这一轮对话，本次调用未完�
  * @param options 中止那一刻这一步的全部状态
  */
 async function settleAbortedStep(options: {
+  reasoning: string
   text: string
   messageRecorded: boolean
   stepUsage: StreamDelta['usage']
@@ -519,15 +541,32 @@ async function settleAbortedStep(options: {
   messages: ChatMessage[]
   context: CallContext
 }): Promise<void> {
-  const { text, messageRecorded, stepUsage, toolCalls, answered, cardShown, messages, context } =
-    options
+  const {
+    reasoning,
+    text,
+    messageRecorded,
+    stepUsage,
+    toolCalls,
+    answered,
+    cardShown,
+    messages,
+    context
+  } = options
   const { request, sessions, turn, step, emit } = context
   try {
-    if (text.length > 0 && !messageRecorded) {
+    // 思考与文本一样保留中断前的片段：屏幕上已经看到的内容，日志里也要能重放出来
+    if ((reasoning.length > 0 || text.length > 0) && !messageRecorded) {
+      const content: SessionBlock[] = []
+      if (reasoning.length > 0) {
+        content.push({ type: 'reasoning', text: reasoning })
+      }
+      if (text.length > 0) {
+        content.push({ type: 'text', text })
+      }
       await sessions.record(request.cwd, request.sessionId, [
         {
           type: 'assistant/message',
-          data: { turn, step, content: [{ type: 'text', text }], interrupted: true }
+          data: { turn, step, content, interrupted: true }
         }
       ])
     }

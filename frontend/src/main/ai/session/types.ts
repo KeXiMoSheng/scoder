@@ -31,10 +31,15 @@ export interface SessionLogHeader {
 
 /**
  * 消息内容块。
- * P0 只有文本、用户附加文件与工具调用；后续加推理过程或图片时在这里扩一个分支即可，
+ * 只保留文本、思考过程、用户附加文件与工具调用；后续加图片时在这里扩一个分支即可，
  * 不用改日志外层结构。
  */
 export type SessionBlock =
+  /**
+   * 模型这一步的推理内容（思考过程），与正文分开保存：
+   * 展示上单独一行，发给模型时默认不回放（DeepSeek 带 tools 的请求另行回传，见 llm/openai.ts）。
+   */
+  | { type: 'reasoning'; text: string }
   | { type: 'text'; text: string }
   /**
    * 用户附加的上下文：file/directory 只记录路径与类型，selection 额外记录选中行内容。

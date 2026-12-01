@@ -23,7 +23,7 @@ export type ToolCallDescriber = (name: string, rawArguments: string) => ToolCard
 /**
  * 把事件序列整理成展示条目。
  * 规则：
- * - 用户消息、助手文本段、工具卡片按发生顺序排列；
+ * - 用户消息、思考段、助手文本段、工具卡片按发生顺序排列（思考在同一步的正文之前）；
  * - 工具结果按 callId 回填到对应卡片，不单独成条；
  * - 空文本的助手消息（只调了工具）不产生文本条目。
  * @param events 按 seq 排好的事件
@@ -59,6 +59,17 @@ export function toMessageViews(
         break
       }
       case 'assistant/message': {
+        // 思考过程排在正文之前：模型总是先推理再回答，日志里也是这个顺序
+        const reasoning = reasoningTextOf(event.data.content)
+        if (reasoning.length > 0) {
+          views.push({
+            kind: 'reasoning',
+            id: `reasoning-${event.seq}`,
+            time: event.time,
+            turn: event.data.turn,
+            text: reasoning
+          })
+        }
         const text = textOf(event.data.content)
         if (text.length > 0) {
           views.push({
@@ -176,6 +187,20 @@ function assistantTextOfTurn(views: readonly AiMessageView[], turn: number): str
 export function textOf(blocks: readonly SessionBlock[]): string {
   return blocks
     .filter((block): block is Extract<SessionBlock, { type: 'text' }> => block.type === 'text')
+    .map((block) => block.text)
+    .join('')
+}
+
+/**
+ * 拼接内容块里的思考过程。
+ * 一步只会有一段，但日志被外部拼过后可能有多个块，按出现顺序连起来。
+ * @param blocks 内容块数组
+ */
+export function reasoningTextOf(blocks: readonly SessionBlock[]): string {
+  return blocks
+    .filter(
+      (block): block is Extract<SessionBlock, { type: 'reasoning' }> => block.type === 'reasoning'
+    )
     .map((block) => block.text)
     .join('')
 }

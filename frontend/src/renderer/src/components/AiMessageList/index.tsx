@@ -6,6 +6,7 @@ import AiQuestionCard from '../AiQuestionCard'
 import FileRow from '../FileRow'
 import GitStatusBadge from '../GitStatusBadge'
 import MarkdownPreview from '../MarkdownPreview'
+import ReasoningRow from '../ReasoningRow'
 import TodoPlan from '../TodoPlan'
 import ToolCallRow from '../ToolCallRow'
 import { attachmentLineLabel } from '../../lib/aiAttachment'
@@ -94,6 +95,9 @@ export default function AiMessageList({
                 onOpenFile={onOpenFile}
               />
             )
+          case 'reasoning':
+            // 思考过程：与工具行同款的一行摘要，点击展开模型当时的完整推理
+            return <ReasoningRow key={message.id} message={message} />
           case 'tool':
             // 询问用户：卡片本身就是交互界面，由 AiQuestionCard 接管；回答后同一张卡回放答案
             if (message.card?.kind === 'question' && (message.card.questions?.length ?? 0) > 0) {

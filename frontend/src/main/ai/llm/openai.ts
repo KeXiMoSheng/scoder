@@ -38,6 +38,12 @@ export interface ChatMessage {
   content: string | ChatContentPart[] | null
   tool_calls?: ChatToolCall[]
   tool_call_id?: string
+  /**
+   * assistant 消息的思考过程（DeepSeek 的 reasoning_content）。
+   * 只在请求序列化时按服务商决定是否发送：DeepSeek 思考模式带 tools 时必须原样回传，
+   * 其它端点收到这个私有字段没有意义，因此一律剥掉（见 requestMessages）。
+   */
+  reasoning_content?: string
 }
 
 /** 提供给模型的工具声明 */
@@ -49,6 +55,8 @@ export interface OpenAiToolSpec {
 /** 流式增量：文本片段、工具调用参数片段或最终 usage（工具调用按 index 合并） */
 export interface StreamDelta {
   text?: string
+  /** 思考过程增量：与 text 分开累积，界面单独成行 */
+  reasoning?: string
   toolCalls?: {
     index: number
     id?: string
@@ -64,6 +72,10 @@ interface StreamChunk {
   choices?: {
     delta?: {
       content?: string | null
+      /** DeepSeek 思考模式把推理内容放在这个字段 */
+      reasoning_content?: string | null
+      /** 部分 OpenAI 兼容网关（如 OpenRouter）使用的字段名 */
+      reasoning?: string | null
       tool_calls?: {
         index?: number
         id?: string
@@ -268,12 +280,35 @@ function requestBody(
 ): string {
   return JSON.stringify({
     model: config.modelName,
-    messages,
+    messages: requestMessages(config, messages),
     stream: true,
     ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
     ...(includeReasoning ? { reasoning_effort: config.reasoningEffort } : {}),
     ...(tools.length > 0 ? { tools } : {})
   })
+}
+
+/**
+ * 构造请求里的消息序列。
+ *
+ * DeepSeek 思考模式带 `tools` 时要求把历史 assistant 消息的 reasoning_content 原样回传，
+ * 缺了这个字段会直接 400；其它 OpenAI 兼容服务大多不认识它，原样发过去属于私有字段外泄。
+ * 因此只在 DeepSeek 系端点补齐（没有记录思考的历史消息补空串），其余端点一律剥掉。
+ */
+function requestMessages(config: OpenAiConfig, messages: ChatMessage[]): ChatMessage[] {
+  const echoReasoning = isDeepSeekEndpoint(config)
+  return messages.map((message) => {
+    const { reasoning_content, ...rest } = message
+    if (!echoReasoning || rest.role !== 'assistant') {
+      return rest
+    }
+    return { ...rest, reasoning_content: reasoning_content ?? '' }
+  })
+}
+
+/** 端点是否属于 DeepSeek（按其 base URL 或模型名判断；代理同样可以用模型名命中） */
+function isDeepSeekEndpoint(config: OpenAiConfig): boolean {
+  return /deepseek/i.test(config.baseUrl) || /deepseek/i.test(config.modelName)
 }
 
 /**
@@ -333,6 +368,11 @@ function parseDelta(data: string): StreamDelta | undefined {
   if (delta) {
     if (typeof delta.content === 'string' && delta.content.length > 0) {
       result.text = delta.content
+    }
+    // 思考过程与正文互斥地出现在同一帧里：两个字段名都认，取到哪个用哪个
+    const reasoning = delta.reasoning_content ?? delta.reasoning
+    if (typeof reasoning === 'string' && reasoning.length > 0) {
+      result.reasoning = reasoning
     }
     if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
       result.toolCalls = delta.tool_calls.map((call) => ({
