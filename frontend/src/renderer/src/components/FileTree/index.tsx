@@ -28,7 +28,8 @@ import type {
   FileTreeProps,
   MoveArgs,
   RenameArgs,
-  SearchState
+  SearchState,
+  SelectedEntry
 } from './types'
 import {
   applyDeleted,
@@ -47,6 +48,17 @@ const SEARCH_DEBOUNCE = 200
 const SEARCH_RESULT_LIMIT = 200
 /** 操作失败等临时提示的展示时长（ms） */
 const NOTICE_TIMEOUT = 4000
+
+/** 新建弹窗状态：kind 决定新建文件还是文件夹，targetDir 在触发时一次性确定 */
+interface PendingCreate {
+  kind: 'file' | 'folder'
+  targetDir: string
+}
+
+/** 根据选中的条目决定新建位置：选中的目录本身，或选中文件所在的同级目录 */
+function resolveCreateTargetDir(entry: SelectedEntry): string {
+  return entry.isDirectory ? entry.path : dirname(entry.path)
+}
 
 /** 通过 context 传递脏文件集合：保持 TreeNode 组件标识稳定，避免重挂载丢失编辑态 */
 const DirtyPathsContext = createContext<ReadonlySet<string>>(new Set())
@@ -327,13 +339,42 @@ export default function FileTree({
     void window.api.setWatchedDirectories(Array.from(loadedDirsRef.current)).catch(() => undefined)
   }, [])
 
-  // 新建弹窗目标：null 不显示，'file'/'folder' 分别对应新建文件与新建文件夹
-  const [pendingCreate, setPendingCreate] = useState<null | 'file' | 'folder'>(null)
+  // 新建弹窗：null 不显示；目标目录在打开弹窗时确定，避免弹窗期间选中态变化
+  const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null)
+  // 树内选中态：与当前激活文件保持同步，但也可以选中目录（新建文件的目标目录）
+  const [selectedEntry, setSelectedEntry] = useState<SelectedEntry | null>(() =>
+    selectedPath ? { path: selectedPath, isDirectory: false } : null
+  )
+  // 上一次已同步的激活文件：外部激活文件变化时在渲染期间调整选中态
+  // （React 推荐的「props 变化时调整 state」写法，避免 effect 内同步 setState 多渲染一轮）
+  const [syncedSelectedPath, setSyncedSelectedPath] = useState(selectedPath)
+  if (selectedPath !== syncedSelectedPath) {
+    setSyncedSelectedPath(selectedPath)
+    setSelectedEntry(selectedPath ? { path: selectedPath, isDirectory: false } : null)
+  }
   // 树首次挂载时仅展开根目录（当前目录本身），子目录仍保持折叠按需懒加载
   const [initialOpenState] = useState<Record<string, boolean>>(() => ({ [rootPath]: true }))
 
-  // 右键菜单：坐标 + 目标节点路径
+  // 右键菜单：坐标 + 目标条目；target 为 null 表示文件树空白区域
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
+
+  /** 更新树内选中态：路径与类型都没变化时保留原引用，避免无谓重渲染 */
+  const selectEntry = useCallback((next: SelectedEntry | null): void => {
+    setSelectedEntry((prev) => {
+      if (prev === next) {
+        return prev
+      }
+      if (
+        prev !== null &&
+        next !== null &&
+        prev.path === next.path &&
+        prev.isDirectory === next.isDirectory
+      ) {
+        return prev
+      }
+      return next
+    })
+  }, [])
 
   // 待定位的目标路径：外部请求先加载其祖先目录，数据就绪后由 effect 展开并选中
   const [revealPending, setRevealPending] = useState<string | null>(null)
@@ -600,22 +641,32 @@ export default function FileTree({
     }
   }, [rootPath])
 
-  /** 新建目标目录：当前编辑器打开文件所在的同级目录；未打开文件时回退到根目录 */
+  /**
+   * 新建目标目录：选中的是目录 → 该目录下；选中的是文件 → 该文件的同级目录；
+   * 没有任何选中条目时回退到根目录。
+   */
   const getCreateTargetDir = useCallback((): string => {
-    return selectedPath ? dirname(selectedPath) : rootPath
-  }, [selectedPath, rootPath])
+    return selectedEntry ? resolveCreateTargetDir(selectedEntry) : rootPath
+  }, [selectedEntry, rootPath])
+
+  /** 打开新建弹窗：targetDir 缺省时按当前选中条目推导（工具栏与空白区域右键共用） */
+  const startCreate = useCallback(
+    (kind: PendingCreate['kind'], targetDir?: string): void => {
+      if (searchActive) {
+        return
+      }
+      setPendingCreate({ kind, targetDir: targetDir ?? getCreateTargetDir() })
+    },
+    [searchActive, getCreateTargetDir]
+  )
 
   const handleNewFile = useCallback((): void => {
-    if (!searchActive) {
-      setPendingCreate('file')
-    }
-  }, [searchActive])
+    startCreate('file')
+  }, [startCreate])
 
   const handleNewFolder = useCallback((): void => {
-    if (!searchActive) {
-      setPendingCreate('folder')
-    }
-  }, [searchActive])
+    startCreate('folder')
+  }, [startCreate])
 
   /** 折叠所有：收起全部子目录，仅保留根目录（当前目录）展开 */
   const handleCollapseAll = useCallback((): void => {
@@ -630,14 +681,19 @@ export default function FileTree({
   /** 弹窗确认：在目标目录创建空文件/空目录，刷新并尽量展开定位；文件则直接在编辑器打开 */
   const submitCreate = useCallback(
     async (name: string): Promise<void> => {
-      const isDirectory = pendingCreate === 'folder'
-      const targetDir = getCreateTargetDir()
+      if (!pendingCreate) {
+        return
+      }
+      const { kind, targetDir } = pendingCreate
+      const isDirectory = kind === 'folder'
       try {
         const entry = await window.api.createEntry(targetDir, name, isDirectory)
         await refreshDirectory(targetDir)
-        // 目标目录已加载时其节点存在于树中，展开并揭示新建条目；深层未加载则留待用户展开时读到
-        treeRef.current?.open(targetDir)
-        treeRef.current?.openParents(entry.path)
+        // 目标目录从未展开过时 refreshDirectory 会短路，这里补一次懒加载，
+        // 新条目才能进入树数据并由 reveal effect 展开定位
+        await loadChildren(targetDir)
+        // 新条目可能位于折叠层级：等树数据刷新后由 reveal effect 展开祖先、滚动并选中
+        setRevealPending(entry.path)
         if (!isDirectory) {
           onSelectFile(entry.path)
         }
@@ -647,7 +703,7 @@ export default function FileTree({
         setPendingCreate(null)
       }
     },
-    [pendingCreate, getCreateTargetDir, refreshDirectory, onSelectFile]
+    [pendingCreate, refreshDirectory, loadChildren, onSelectFile]
   )
 
   /** 拖拽移动：react-arborist 已拦截拖入自身子树的情况，过滤模式（搜索）下拖拽被禁用 */
@@ -668,13 +724,20 @@ export default function FileTree({
           await refreshDirectory(dirname(dragId))
           await refreshDirectory(targetDir)
           onEntryMoved(dragId, targetPath)
+          // 被移动的是当前选中条目（或其祖先）时，选中态跟到新路径
+          if (selectedEntry && isAtOrUnder(selectedEntry.path, dragId)) {
+            selectEntry({
+              ...selectedEntry,
+              path: targetPath + selectedEntry.path.slice(dragId.length)
+            })
+          }
         } catch (reason) {
           setNotice(`移动失败：${extractErrorMessage(reason)}`)
           return
         }
       }
     },
-    [rootPath, onBeforeEntryMove, onEntryMoved, refreshDirectory]
+    [rootPath, onBeforeEntryMove, onEntryMoved, refreshDirectory, selectedEntry, selectEntry]
   )
 
   /** 重命名：失败信息就地提示，本处理器不抛错（tree.submit 会等待其完成并退出编辑态） */
@@ -698,17 +761,38 @@ export default function FileTree({
         await window.api.moveEntry(id, targetPath)
         await refreshDirectory(parentDir)
         onEntryMoved(id, targetPath)
+        // 重命名的是当前选中条目（或其祖先）时，选中态跟到新路径
+        if (selectedEntry && isAtOrUnder(selectedEntry.path, id)) {
+          selectEntry({ ...selectedEntry, path: targetPath + selectedEntry.path.slice(id.length) })
+        }
       } catch (reason) {
         setNotice(`重命名失败：${extractErrorMessage(reason)}`)
       }
     },
-    [rootPath, onBeforeEntryMove, onEntryMoved, refreshDirectory]
+    [rootPath, onBeforeEntryMove, onEntryMoved, refreshDirectory, selectedEntry, selectEntry]
   )
 
+  /** 选中变化：目录与文件都记录，供工具栏/空白区域右键推导新建位置 */
   const handleSelect = useCallback(
     (nodes: NodeApi<FileNode>[]): void => {
       const node = nodes[0]
-      if (node && !node.data.isDirectory) {
+      selectEntry(
+        node
+          ? {
+              path: node.data.path,
+              isDirectory: node.data.isDirectory,
+              gitDeleted: node.data.gitDeleted
+            }
+          : null
+      )
+    },
+    [selectEntry]
+  )
+
+  /** 激活行（左键单击、空格）：文件在编辑器中打开；目录的展开/折叠由行点击处理 */
+  const handleActivate = useCallback(
+    (node: NodeApi<FileNode>): void => {
+      if (!node.data.isDirectory) {
         onSelectFile(node.data.path)
       }
     },
@@ -728,15 +812,56 @@ export default function FileTree({
     }
   }, [])
 
-  /** 打开右键菜单：坐标贴近鼠标，贴边修正由 ContextMenu 组件完成 */
-  const openContextMenu = useCallback((event: React.MouseEvent, data: FileNode): void => {
-    setContextMenu({
-      x: event.clientX,
-      y: event.clientY,
-      path: data.path,
-      isDirectory: data.isDirectory
-    })
-  }, [])
+  /** 打开条目右键菜单：先选中该条目（目录/文件），坐标贴近鼠标，贴边修正由 ContextMenu 完成 */
+  const openContextMenu = useCallback(
+    (event: React.MouseEvent, data: FileNode): void => {
+      event.preventDefault()
+      // 阻止冒泡到空白区域处理器，避免同时弹出两个菜单
+      event.stopPropagation()
+      const node = treeRef.current?.get(data.path)
+      if (node) {
+        node.select()
+      } else {
+        selectEntry({
+          path: data.path,
+          isDirectory: data.isDirectory,
+          gitDeleted: data.gitDeleted
+        })
+      }
+      setContextMenu({
+        x: event.clientX,
+        y: event.clientY,
+        target: {
+          path: data.path,
+          isDirectory: data.isDirectory,
+          gitDeleted: data.gitDeleted
+        }
+      })
+    },
+    [selectEntry]
+  )
+
+  /**
+   * 空白区域右键：先清除当前选中条目，再弹出「新建文件 / 新建文件夹」菜单；
+   * 选中清空后 getCreateTargetDir 自然回退到项目根目录。
+   */
+  const handleBlankContextMenu = useCallback(
+    (event: React.MouseEvent): void => {
+      if (rootMissing || loadError !== null) {
+        return
+      }
+      const target = event.target
+      if (target instanceof Element && target.closest('[role="treeitem"]')) {
+        return
+      }
+      event.preventDefault()
+      // 右键空白处表示不针对任何条目：清除行选中，新建位置回退到根目录
+      selectEntry(null)
+      treeRef.current?.deselectAll()
+      setContextMenu({ x: event.clientX, y: event.clientY, target: null })
+    },
+    [rootMissing, loadError, selectEntry]
+  )
 
   /** 菜单操作：重命名（复用行内编辑；节点可能因刷新失效，按路径回查） */
   const handleMenuRename = useCallback((targetPath: string): void => {
@@ -762,11 +887,15 @@ export default function FileTree({
         }
         await refreshDirectory(dirname(targetPath))
         onEntryDeleted(targetPath)
+        // 被删除的条目（或其祖先）正在选中时，清空选中态，避免新建目标指向已不存在的路径
+        if (selectedEntry && isAtOrUnder(selectedEntry.path, targetPath)) {
+          selectEntry(null)
+        }
       } catch (reason) {
         setNotice(`删除失败：${extractErrorMessage(reason)}`)
       }
     },
-    [refreshDirectory, onEntryDeleted]
+    [refreshDirectory, onEntryDeleted, selectedEntry, selectEntry]
   )
 
   /** 菜单操作：在系统文件资源管理器中打开所在目录并选中条目（搜索模式与根目录也可用，纯只读不改动磁盘） */
@@ -825,58 +954,111 @@ export default function FileTree({
     }
   }
 
-  // 右键菜单条目（数据驱动）：发送给 AI 对文件与目录都开放，重命名/删除受搜索模式与根目录限制
+  // 右键菜单条目（数据驱动）：空白区域只提供新建入口；条目菜单额外提供发送给 AI、
+  // 重命名/删除等操作（受搜索模式与根目录限制）
   let contextMenuEntries: ContextMenuEntry[] = []
   if (contextMenu) {
-    const targetPath = contextMenu.path
-    const isRootTarget = targetPath === rootPath
-    const opDisabled = searchActive || isRootTarget
-    const opDisabledReason = searchActive
-      ? '搜索模式下不可用'
-      : isRootTarget
-        ? '当前目录不支持该操作'
-        : undefined
-    contextMenuEntries = [
-      {
-        id: 'send-to-ai',
-        label: '发送给 AI',
-        onSelect: () => onSendToAi(targetPath, contextMenu.isDirectory)
-      },
-      null,
-      {
-        id: 'rename',
-        label: '重命名',
-        disabled: opDisabled,
-        disabledReason: opDisabledReason,
-        onSelect: () => handleMenuRename(targetPath)
-      },
-      {
-        id: 'delete',
-        label: '删除',
-        disabled: opDisabled,
-        disabledReason: opDisabledReason,
-        onSelect: () => void handleMenuDelete(targetPath)
-      },
-      null,
-      {
-        id: 'copy-path',
-        label: '复制绝对路径',
-        onSelect: () => void navigator.clipboard.writeText(targetPath)
-      },
-      {
-        id: 'copy-relative-path',
-        label: '复制相对路径',
-        disabled: isRootTarget,
-        disabledReason: '当前目录没有相对路径',
-        onSelect: () => void navigator.clipboard.writeText(relativePathNative(targetPath, rootPath))
-      },
-      null,
-      {
-        id: 'reveal',
-        label: '在文件资源管理器中显示',
-        onSelect: () => void handleMenuReveal(targetPath)
-      }
-    ]
+    const target = contextMenu.target
+    if (target === null) {
+      const createDisabled = searchActive || rootMissing
+      const createDisabledReason = searchActive ? '搜索模式下不可用' : '当前目录已不可用'
+      contextMenuEntries = [
+        {
+          id: 'new-file',
+          label: '新建文件',
+          disabled: createDisabled,
+          disabledReason: createDisabledReason,
+          onSelect: () => startCreate('file')
+        },
+        {
+          id: 'new-folder',
+          label: '新建文件夹',
+          disabled: createDisabled,
+          disabledReason: createDisabledReason,
+          onSelect: () => startCreate('folder')
+        },
+        null,
+        {
+          id: 'refresh',
+          label: '刷新',
+          onSelect: () => void handleRefresh()
+        }
+      ]
+    } else {
+      const targetPath = target.path
+      const isRootTarget = targetPath === rootPath
+      const opDisabled = searchActive || isRootTarget
+      const opDisabledReason = searchActive
+        ? '搜索模式下不可用'
+        : isRootTarget
+          ? '当前目录不支持该操作'
+          : undefined
+      // 新建入口只对目录提供：文件右键不出现新建菜单（空白区域右键另有入口）
+      const createDisabled = searchActive || target.gitDeleted === true
+      const createDisabledReason = searchActive ? '搜索模式下不可用' : '该目录已删除，不能在此新建'
+      const createEntries: ContextMenuEntry[] = target.isDirectory
+        ? [
+            {
+              id: 'new-file',
+              label: '新建文件',
+              disabled: createDisabled,
+              disabledReason: createDisabledReason,
+              onSelect: () => startCreate('file', targetPath)
+            },
+            {
+              id: 'new-folder',
+              label: '新建文件夹',
+              disabled: createDisabled,
+              disabledReason: createDisabledReason,
+              onSelect: () => startCreate('folder', targetPath)
+            },
+            null
+          ]
+        : []
+      contextMenuEntries = [
+        ...createEntries,
+        {
+          id: 'send-to-ai',
+          label: '发送给 AI',
+          onSelect: () => onSendToAi(targetPath, target.isDirectory)
+        },
+        null,
+        {
+          id: 'rename',
+          label: '重命名',
+          disabled: opDisabled,
+          disabledReason: opDisabledReason,
+          onSelect: () => handleMenuRename(targetPath)
+        },
+        {
+          id: 'delete',
+          label: '删除',
+          disabled: opDisabled,
+          disabledReason: opDisabledReason,
+          onSelect: () => void handleMenuDelete(targetPath)
+        },
+        null,
+        {
+          id: 'copy-path',
+          label: '复制绝对路径',
+          onSelect: () => void navigator.clipboard.writeText(targetPath)
+        },
+        {
+          id: 'copy-relative-path',
+          label: '复制相对路径',
+          disabled: isRootTarget,
+          disabledReason: '当前目录没有相对路径',
+          onSelect: () =>
+            void navigator.clipboard.writeText(relativePathNative(targetPath, rootPath))
+        },
+        null,
+        {
+          id: 'reveal',
+          label: '在文件资源管理器中显示',
+          onSelect: () => void handleMenuReveal(targetPath)
+        }
+      ]
+    }
   }
 
   // 非搜索模式：把「当前目录」本身作为树的根节点，其内容挂在下面（根节点 id 即 rootPath）
@@ -942,6 +1124,7 @@ export default function FileTree({
         ref={listRef}
         className="relative min-h-0 flex-1 overflow-hidden py-1.5"
         onKeyDown={handleKeyDown}
+        onContextMenu={handleBlankContextMenu}
       >
         {rootMissing ? (
           <div className="mx-3 my-4 flex flex-col items-start gap-2">
@@ -995,11 +1178,12 @@ export default function FileTree({
                       disableDrag={(data: FileNode) => searchActive || data.path === rootPath}
                       disableEdit={(data: FileNode) => searchActive || data.path === rootPath}
                       disableMultiSelection
-                      selection={selectedPath ?? undefined}
+                      selection={selectedEntry?.path ?? undefined}
                       onMove={handleMove}
                       onRename={handleRename}
                       onToggle={handleToggle}
                       onSelect={handleSelect}
+                      onActivate={handleActivate}
                       aria-label="项目文件树"
                     >
                       {TreeNode}
@@ -1026,8 +1210,8 @@ export default function FileTree({
       ) : null}
       {pendingCreate ? (
         <PromptDialog
-          title={pendingCreate === 'folder' ? '新建文件夹' : '新建文件'}
-          placeholder={pendingCreate === 'folder' ? '文件夹名称' : '文件名称（含扩展名）'}
+          title={pendingCreate.kind === 'folder' ? '新建文件夹' : '新建文件'}
+          placeholder={pendingCreate.kind === 'folder' ? '文件夹名称' : '文件名称（含扩展名）'}
           confirmLabel="创建"
           onConfirm={(name) => void submitCreate(name)}
           onCancel={() => setPendingCreate(null)}

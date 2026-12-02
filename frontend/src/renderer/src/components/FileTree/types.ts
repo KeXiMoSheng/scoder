@@ -14,11 +14,11 @@ export interface FileNode extends FileEntry {
 export interface FileTreeProps {
   /** 项目根目录绝对路径（变化时组件以 key 重挂载，全部状态自然重置） */
   rootPath: string
-  /** 当前在编辑器中打开的文件路径 */
+  /** 当前在编辑器中打开的文件路径（树内选中态默认跟随它，也可以另外选中目录） */
   selectedPath: string | null
   /** 有未保存修改的文件路径集合（显示脏标记圆点） */
   dirtyPaths: ReadonlySet<string>
-  /** 单击文件：把绝对路径交给外部在编辑器中打开 */
+  /** 激活文件（左键单击/空格）：把绝对路径交给外部在编辑器中打开 */
   onSelectFile: (path: string) => void
   /** 条目被重命名/移动前调用（例如先把脏缓冲区落盘）；抛错则中止本次操作 */
   onBeforeEntryMove: (path: string) => Promise<void>
@@ -55,10 +55,17 @@ export interface SearchState {
   error: string | null
 }
 
-/** 右键菜单状态：显示坐标（视口坐标系）、目标节点路径与是否为目录 */
+/** 文件树中当前选中的条目：目录用于「新建到该目录」，文件用于「新建到同级目录」 */
+export interface SelectedEntry {
+  path: string
+  isDirectory: boolean
+  /** 由 Git 状态补出的已删除条目（磁盘上已不存在），此时不允许在其内部新建 */
+  gitDeleted?: boolean
+}
+
+/** 右键菜单状态：显示坐标（视口坐标系）+ 目标；target 为 null 表示文件树的空白区域 */
 export interface ContextMenuState {
   x: number
   y: number
-  path: string
-  isDirectory: boolean
+  target: SelectedEntry | null
 }
