@@ -7,6 +7,12 @@ import { DEFAULT_MODEL_CONTEXT_WINDOW } from '../model-config/types'
 /** 上下文窗口缺省上限：模型配置缺失或尚未读取时使用 */
 export const DEFAULT_CONTEXT_WINDOW = DEFAULT_MODEL_CONTEXT_WINDOW
 
+/**
+ * 手动压缩的最低上下文占比：用量达到窗口的这个比例后，
+ * 用量面板里的「压缩当前会话」才可用；低于它说明还没必要折叠历史。
+ */
+export const MANUAL_COMPACT_MIN_RATIO = 0.5
+
 /** 窗口档位的紧凑标签：200000 → 200k、1000000 → 1M */
 export function formatContextWindow(tokens: number): string {
   if (tokens >= 1_000_000) {

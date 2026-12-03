@@ -160,6 +160,18 @@ export function toMessageViews(
         })
         break
       }
+      case 'compaction/summary': {
+        // 压缩标记：原文都还在前面的列表里，这条只是说明“从这里往前的模型上下文已折叠”
+        views.push({
+          kind: 'compaction',
+          id: `compaction-${event.seq}`,
+          time: event.time,
+          trigger: event.data.trigger,
+          summary: event.data.summary,
+          shadowedMessages: event.data.shadowedMessages
+        })
+        break
+      }
       default:
         break
     }

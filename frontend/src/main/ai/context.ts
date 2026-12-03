@@ -17,7 +17,9 @@ export function toContextUsage(
 
 /**
  * 从会话日志里取最后一次模型调用返回的真实用量。
- * 只认服务商写入的 step/end.usage：旧日志或供应商没返回 usage 时保持 0，不做任何估算。
+ * 只认服务商写入的 step/end.usage；如果日志的最后结论是一次压缩，
+ * 用压缩事件里记录的估算值展示（面板标注「约」），下一次真实调用后自动覆盖。
+ * 旧日志或供应商没返回 usage 时保持 0，不做任何估算。
  * @param events 按 seq 排好的事件
  * @param limitTokens 展示用的窗口上限；由调用方按会话使用的模型配置决定
  */
@@ -29,6 +31,13 @@ export function lastContextUsage(
     const event = events[index]
     if (event.type === 'step/end' && event.data.usage) {
       return toContextUsage(event.data.usage, limitTokens)
+    }
+    if (event.type === 'compaction/summary') {
+      return {
+        usedTokens: event.data.estimatedTokens,
+        limitTokens,
+        estimated: true
+      }
     }
   }
   return { usedTokens: 0, limitTokens }

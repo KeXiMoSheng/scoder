@@ -32,6 +32,7 @@
     "test:theme": "rolldown scripts/theme-import-smoke.ts --format cjs --platform node --file .theme-smoke/theme-import.cjs && node .theme-smoke/theme-import.cjs",
     "test:image": "rolldown scripts/image-smoke.ts --format cjs --platform node --file .image-smoke/image.cjs && node .image-smoke/image.cjs",
     "test:question": "rolldown scripts/question-smoke.ts --format cjs --platform node --file .question-smoke/question.cjs && node .question-smoke/question.cjs",
+    "test:compaction": "rolldown scripts/compaction-smoke.ts --format cjs --platform node --external electron --file .compaction-smoke/compaction.cjs && node .compaction-smoke/compaction.cjs",
     "test:browser": "rolldown scripts/browser-smoke.ts --format cjs --platform node --external electron --file .browser-smoke/browser.cjs && node scripts/run-browser-smoke.mjs"
   },
   "dependencies": {

@@ -43,7 +43,8 @@ export default function AiComposer({
   onAttachAttachment,
   onOpenFile,
   onSend,
-  onAbort
+  onAbort,
+  onCompact
 }: AiComposerProps): React.JSX.Element {
   const [value, setValue] = useState('')
   // 粘贴被拒绝时的一句话提示：不弹窗，就地说明原因
@@ -271,6 +272,7 @@ export default function AiComposer({
             usage={displayUsage}
             canCreate={canCreateSession}
             onCreateSession={onCreateSession}
+            onCompact={onCompact}
           />
           {running && onAbort ? (
             <button

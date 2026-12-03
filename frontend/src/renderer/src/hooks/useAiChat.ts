@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { mergeFileChange } from '@shared/ai/changes'
 import type {
   AiAttachment,
+  AiCompactionResult,
   AiContextUsage,
   AiEvent,
   AiMessageView,
@@ -148,6 +149,11 @@ export interface AiChatApi {
   answerQuestion: (callId: string, answers: AiQuestionAnswer[]) => Promise<void>
   /** 中止当前会话正在执行的一轮对话 */
   abort: () => void
+  /**
+   * 手动压缩当前会话的较早历史。
+   * 成功时主进程还会推一条 compaction 事件，标记由事件落进消息列表。
+   */
+  compact: () => Promise<AiCompactionResult>
 }
 
 /**
@@ -272,7 +278,14 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
     }
   }, [sessionId])
 
-  return { messages, running, error, usage, send, answerQuestion, abort }
+  const compact = useCallback(async (): Promise<AiCompactionResult> => {
+    if (sessionId === null || cwd === null) {
+      throw new Error('请先打开一个会话')
+    }
+    return window.api.ai.compactSession(cwd, sessionId)
+  }, [cwd, sessionId])
+
+  return { messages, running, error, usage, send, answerQuestion, abort, compact }
 }
 
 /** 把一条主进程事件并入消息列表 */
@@ -388,6 +401,21 @@ function applyEvent(
     }
     case 'context-usage': {
       setUsage(event.usage)
+      break
+    }
+    case 'compaction': {
+      // 压缩完成后在当前位置留一条标记：原文还在列表里，这条说明之后的模型只看摘要
+      setMessages((previous) => [
+        ...previous,
+        {
+          kind: 'compaction',
+          id: nextLiveId('compaction'),
+          time: Date.now(),
+          trigger: event.trigger,
+          summary: event.summary,
+          shadowedMessages: event.shadowedMessages
+        }
+      ])
       break
     }
     case 'turn-end': {

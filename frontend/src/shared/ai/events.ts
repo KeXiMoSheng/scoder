@@ -27,6 +27,8 @@ export const AI_CHANNELS = {
   exportSessions: 'ai:sessions:export-many',
   /** 渲染进程 → 主进程：读取会话历史消息（invoke） */
   loadMessages: 'ai:sessions:messages',
+  /** 渲染进程 → 主进程：手动压缩会话历史（invoke） */
+  compactSession: 'ai:sessions:compact',
   /** 渲染进程 → 主进程：读取某轮某文件的改动基线（invoke） */
   readChangeBaseline: 'ai:changes:baseline',
   /** 渲染进程 → 主进程：覆盖某轮某文件的改动基线（invoke，接受改动后调用） */

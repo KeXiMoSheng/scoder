@@ -16,6 +16,7 @@ export default defineConfig(
       '**/.theme-smoke',
       '**/.image-smoke',
       '**/.question-smoke',
+      '**/.compaction-smoke',
       '**/.browser-smoke'
     ]
   },

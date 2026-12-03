@@ -15,6 +15,7 @@ import type { AiSessionSummary } from '../../../shared/ai/types'
 import { toolImageMessage, userContentWithImages } from '../images/message'
 import type { ImageRefLoader, ToolImagePayload } from '../images/message'
 import type { ChatMessage, ChatToolCall } from '../llm/openai'
+import { frameSummary, latestCompaction } from './compaction'
 import {
   appendSessionLog,
   createSessionLog,
@@ -165,6 +166,36 @@ export class SessionStore {
   async history(cwd: string, id: string, loadImage?: ToolImageLoader): Promise<ChatMessage[]> {
     const content = await readSessionLog(sessionLogPath(this.resolveRoot(), cwd, id))
     return content ? replay(content.events, loadImage) : []
+  }
+
+  /**
+   * 只重放到指定 seq（含）为止的模型可见历史。
+   * 生成摘要时用它取到“这段历史当前的样子”：其中已经包含上一次压缩写入的摘要。
+   * @param cwd 会话所属项目根目录
+   * @param id 会话 id
+   * @param throughSeq 最后一个要重放的事件的 seq
+   * @param loadImage 历史图片的取字节方式；摘要请求不需要图片，通常省略
+   */
+  async historyThrough(
+    cwd: string,
+    id: string,
+    throughSeq: number,
+    loadImage?: ToolImageLoader
+  ): Promise<ChatMessage[]> {
+    const content = await readSessionLog(sessionLogPath(this.resolveRoot(), cwd, id))
+    return content ? replay(content.events, loadImage, { throughSeq }) : []
+  }
+
+  /**
+   * 只重放指定 seq 之后的消息（不套用压缩摘要），用于估算压缩后的上下文。
+   * 与 historyThrough 的区别：这里只关心“被保留的原文”，摘要由调用方自己补。
+   * @param cwd 会话所属项目根目录
+   * @param id 会话 id
+   * @param afterSeq 不重放这条事件及其之前的事件
+   */
+  async historyTail(cwd: string, id: string, afterSeq: number): Promise<ChatMessage[]> {
+    const content = await readSessionLog(sessionLogPath(this.resolveRoot(), cwd, id))
+    return content ? replay(content.events, undefined, { afterSeq, applyCompaction: false }) : []
   }
 
   /**
@@ -429,16 +460,32 @@ export type ToolImageLoader = ImageRefLoader
  *
  * 带图片的工具结果：先补齐这一步的全部 tool 消息，再追加一条用户消息放图片，
  * 保证 tool 消息连续（中间插一条用户消息同样会让严格的服务商判为缺结果）。
+ *
+ * 压缩过的会话：找到最近一次 compaction/summary，在历史开头放一条摘要用户消息，
+ * 并跳过它覆盖的原文。日志本身从不删事件，所以界面仍能回看完整对话。
  * @param events 按 seq 排好的事件
  * @param loadImage 图片取字节方式；不给时只重放文字
+ * @param range 可选的 seq 区间与是否套用压缩；缺省是完整历史
  */
 async function replay(
   events: readonly SessionEvent[],
-  loadImage?: ToolImageLoader
+  loadImage?: ToolImageLoader,
+  range: ReplayRange = {}
 ): Promise<ChatMessage[]> {
   const messages: ChatMessage[] = []
+  const throughSeq = range.throughSeq ?? Number.POSITIVE_INFINITY
+  const compaction = range.applyCompaction === false ? null : latestCompaction(events)
+  // 摘要只有落在本次重放区间内才生效；更晚写入的摘要属于“未来”，不能拿来替换历史
+  const applySummary = compaction !== null && compaction.seq <= throughSeq
+  const fromSeq = Math.max(range.afterSeq ?? -1, applySummary ? compaction.data.throughSeq : -1)
+  if (applySummary) {
+    messages.push({ role: 'user', content: frameSummary(compaction.data.summary) })
+  }
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index]
+    if (event.seq <= fromSeq || event.seq > throughSeq) {
+      continue
+    }
     switch (event.type) {
       case 'user/message': {
         const blocks = event.data.content
@@ -462,6 +509,7 @@ async function replay(
         let next = index + 1
         while (
           next < events.length &&
+          events[next].seq <= throughSeq &&
           events[next].type !== 'user/message' &&
           events[next].type !== 'assistant/message'
         ) {
@@ -500,6 +548,16 @@ async function replay(
     }
   }
   return messages
+}
+
+/** 重放范围：seq 过滤与是否套用压缩摘要 */
+interface ReplayRange {
+  /** 不重放这条事件及其之前的事件 */
+  afterSeq?: number
+  /** 只重放到这条事件（含） */
+  throughSeq?: number
+  /** 是否用日志里的摘要替换更早的原文；默认 true */
+  applyCompaction?: boolean
 }
 
 /**

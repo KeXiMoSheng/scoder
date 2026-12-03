@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, Copy, FileDiff, Folder, Loader2 } from 'lucide-react'
 import { attachmentKey } from '@shared/ai/attachments'
 import type { AiAttachmentView, ToolFileChange } from '@shared/ai/types'
+import AiCompactionCard from '../AiCompactionCard'
 import AiQuestionCard from '../AiQuestionCard'
 import FileRow from '../FileRow'
 import GitStatusBadge from '../GitStatusBadge'
@@ -125,6 +126,17 @@ export default function AiMessageList({
             return <ChangesSummary key={message.id} files={message.files} onOpenFile={onOpenFile} />
           case 'turn-footer':
             return <TurnFooter key={message.id} time={message.time} text={message.text} />
+          case 'compaction':
+            return (
+              <AiCompactionCard
+                key={message.id}
+                trigger={message.trigger}
+                summary={message.summary}
+                shadowedMessages={message.shadowedMessages}
+                cwd={cwd}
+                onOpenFile={onOpenFile}
+              />
+            )
         }
       })}
       {running ? (

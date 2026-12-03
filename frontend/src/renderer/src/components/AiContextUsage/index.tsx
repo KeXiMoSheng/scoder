@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FilePlusCorner, Gauge, Package } from 'lucide-react'
-import { contextUsagePercent, DEFAULT_CONTEXT_WINDOW } from '@shared/ai/context'
+import {
+  contextUsagePercent,
+  DEFAULT_CONTEXT_WINDOW,
+  MANUAL_COMPACT_MIN_RATIO
+} from '@shared/ai/context'
+import type { AiCompactionResult } from '@shared/ai/types'
 import { cn } from '../../lib/utils'
 import type { AiContextUsageProps } from './types'
 
-/** 压缩尚未接入真实执行，点击后只在面板内给出提示 */
-const COMPACT_NOTICE = '压缩功能尚未开放，当前仅统计用量'
-const NOTICE_DURATION = 2400
+/** 提示在面板里停留多久（压缩请求本身可能要等模型十几秒） */
+const NOTICE_DURATION = 4000
 
 /** 两个快捷按钮共用同一套低对比样式，与面板背景保持一致 */
 const PANEL_BUTTON_CLASS =
@@ -36,10 +40,13 @@ function formatTokens(value: number): string {
 export default function AiContextUsage({
   usage,
   canCreate,
-  onCreateSession
+  onCreateSession,
+  onCompact
 }: AiContextUsageProps): React.JSX.Element {
   const [hovered, setHovered] = useState(false)
   const [pinned, setPinned] = useState(false)
+  /** 压缩正在请求模型：按钮置灰并显示进度，避免重复点击 */
+  const [compacting, setCompacting] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const noticeTimer = useRef<number | null>(null)
@@ -47,6 +54,11 @@ export default function AiContextUsage({
   const usedTokens = usage?.usedTokens ?? 0
   const limitTokens = usage?.limitTokens ?? DEFAULT_CONTEXT_WINDOW
   const percent = contextUsagePercent(usedTokens, limitTokens)
+  const compactThreshold = Math.round(MANUAL_COMPACT_MIN_RATIO * 100)
+  // 用量不到阈值时按钮不可用：手动压缩同样要有点压力才值得花一次模型调用
+  const compactReady =
+    usage !== null && limitTokens > 0 && usedTokens / limitTokens >= MANUAL_COMPACT_MIN_RATIO
+  const canCompact = onCompact !== undefined && compactReady
   const open = hovered || pinned
 
   // 点击展开后：点面板外或按 Esc 收起；纯悬停展开由鼠标进出管理
@@ -81,8 +93,9 @@ export default function AiContextUsage({
     }
   }, [])
 
-  const handleCompact = useCallback((): void => {
-    setNotice(COMPACT_NOTICE)
+  /** 显示一条提示，并在若干秒后自动收回 */
+  const showNotice = useCallback((text: string): void => {
+    setNotice(text)
     if (noticeTimer.current !== null) {
       window.clearTimeout(noticeTimer.current)
     }
@@ -92,11 +105,38 @@ export default function AiContextUsage({
     }, NOTICE_DURATION)
   }, [])
 
+  const handleCompact = useCallback(async (): Promise<void> => {
+    if (onCompact === undefined || compacting || !compactReady) {
+      return
+    }
+    setCompacting(true)
+    showNotice('正在压缩较早的对话，请稍候…')
+    try {
+      const result: AiCompactionResult = await onCompact()
+      showNotice(`已将 ${result.shadowedMessages} 条历史消息折叠为摘要`)
+    } catch (error) {
+      showNotice(`压缩失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setCompacting(false)
+    }
+  }, [compactReady, compacting, onCompact, showNotice])
+
   const handleCreate = useCallback((): void => {
     setPinned(false)
     setHovered(false)
     onCreateSession()
   }, [onCreateSession])
+
+  let compactTitle = '把较早的历史折叠成摘要，释放上下文空间'
+  if (onCompact === undefined) {
+    compactTitle = '暂无可压缩的会话'
+  } else if (compacting) {
+    compactTitle = '正在压缩较早的对话'
+  } else if (usage === null) {
+    compactTitle = '上下文用量尚未载入'
+  } else if (!compactReady) {
+    compactTitle = `上下文用量达到 ${compactThreshold}% 后才能压缩（当前 ${percent}%）`
+  }
 
   return (
     <div
@@ -151,20 +191,22 @@ export default function AiContextUsage({
               <p className="relative flex items-baseline gap-1 whitespace-nowrap px-2.5 py-1.5 text-[11px] tabular-nums">
                 <span className="font-semibold text-fg">{percent}%</span>
                 <span className="text-dim">
+                  {usage?.estimated ? '约 ' : ''}
                   {formatTokens(usedTokens)} / {formatTokens(limitTokens)}
                 </span>
-                <span className="text-dim">已用上下文</span>
+                <span className="text-dim">{usage?.estimated ? '估算上下文' : '已用上下文'}</span>
               </p>
             </div>
             <div className="mt-1.5 grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 className={PANEL_BUTTON_CLASS}
-                title="压缩当前会话（暂未开放真实压缩）"
-                onClick={handleCompact}
+                title={compactTitle}
+                disabled={!canCompact || compacting}
+                onClick={() => void handleCompact()}
               >
                 <Package className="size-3.5" />
-                压缩当前会话
+                {compacting ? '压缩中…' : '压缩当前会话'}
               </button>
               <button
                 type="button"
@@ -177,6 +219,11 @@ export default function AiContextUsage({
                 新建会话
               </button>
             </div>
+            {onCompact !== undefined && usage !== null && !compactReady && notice === null ? (
+              <p className="mt-1.5 px-1 text-[10px] leading-4 text-dim">
+                用量达到 {compactThreshold}% 后才能压缩（当前 {percent}%）
+              </p>
+            ) : null}
             {notice ? (
               <p className="mt-1.5 rounded bg-hover px-2 py-1 text-[10px] leading-4 text-dim">
                 {notice}

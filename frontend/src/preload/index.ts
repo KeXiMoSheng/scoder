@@ -59,6 +59,8 @@ const ai: AiAPI = {
   listSessions: (cwd: string) => ipcRenderer.invoke(AI_CHANNELS.listSessions, cwd),
   loadMessages: (cwd: string, sessionId: string) =>
     ipcRenderer.invoke(AI_CHANNELS.loadMessages, cwd, sessionId),
+  compactSession: (cwd: string, sessionId: string) =>
+    ipcRenderer.invoke(AI_CHANNELS.compactSession, cwd, sessionId),
   readChangeBaseline: (cwd: string, sessionId: string, turn: number, path: string) =>
     ipcRenderer.invoke(AI_CHANNELS.readChangeBaseline, cwd, sessionId, turn, path),
   saveChangeBaseline: (

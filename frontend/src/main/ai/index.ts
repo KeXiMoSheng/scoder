@@ -6,10 +6,11 @@ import {
   MAX_PASTED_IMAGES,
   PASTED_IMAGE_MEDIA_TYPES
 } from '../../shared/ai/attachments'
-import { DEFAULT_CONTEXT_WINDOW } from '../../shared/ai/context'
+import { DEFAULT_CONTEXT_WINDOW, MANUAL_COMPACT_MIN_RATIO } from '../../shared/ai/context'
 import { AI_CHANNELS } from '../../shared/ai/events'
 import type {
   AiEvent,
+  AiCompactionResult,
   AiFileChangeBaseline,
   AiFileReview,
   AiLoadedSession,
@@ -23,6 +24,7 @@ import type {
   AiStagedImageInput,
   ToolCardView
 } from '../../shared/ai/types'
+import type { ModelConfig } from '../../shared/model-config/types'
 import { findModelConfigById, getAiRuntimeSettings } from '../db'
 import { browserManager } from '../browser/manager'
 import { resolveModelCapabilities } from './capabilities'
@@ -36,6 +38,7 @@ import type { OpenAiConfig } from './llm/openai'
 import { runTurn } from './loop/agentLoop'
 import { QuestionBroker } from './questions/broker'
 import { toolRegistry as registry } from './registry'
+import { compactSession, MANUAL_COMPACT_RETAIN_TURNS } from './session/compaction'
 import { assertSessionId, SESSIONS_DIR_NAME } from './session/jsonl'
 import { SessionStore } from './session/store'
 import type { SessionEvent } from './session/types'
@@ -48,6 +51,14 @@ import { errorMessage } from './tools/registry'
  */
 function sessionsRoot(): string {
   return join(app.getPath('userData'), SESSIONS_DIR_NAME)
+}
+
+/** 向渲染进程推送一条带会话 id 的事件；窗口已经销毁时静默跳过 */
+function emitAiEvent(sender: WebContents, sessionId: string, payload: AiEvent): void {
+  if (!sender.isDestroyed()) {
+    // 带上会话 id：渲染进程可能同时开着多个会话，只应更新当前那个
+    sender.send(AI_CHANNELS.event, { sessionId, event: payload })
+  }
 }
 
 /** 会话历史：每个会话一个追加式 JSONL 文件（重启后仍在） */
@@ -93,24 +104,10 @@ export function registerAiHandlers(): void {
     running.set(request.sessionId, controller)
 
     const emit = (payload: AiEvent): void => {
-      if (!event.sender.isDestroyed()) {
-        // 带上会话 id：渲染进程可能同时开着多个会话，只应更新当前那个
-        event.sender.send(AI_CHANNELS.event, { sessionId: request.sessionId, event: payload })
-      }
+      emitAiEvent(event.sender, request.sessionId, payload)
     }
     // 立即返回：本轮进展通过事件推送，不让 invoke 挂到整轮结束
-    void startTurn(
-      request,
-      {
-        baseUrl: model.baseUrl,
-        apiKey: model.apiKey,
-        modelName: model.modelName,
-        contextWindow: model.contextWindow,
-        reasoningEffort: model.reasoningEffort
-      },
-      controller.signal,
-      emit
-    ).finally(() => {
+    void startTurn(request, toOpenAiConfig(model), controller.signal, emit).finally(() => {
       // 本轮已经收尾：还挂着的询问不可能再被这条调用消费，统一按结束收尾
       questions.closeSession(request.sessionId)
       running.delete(request.sessionId)
@@ -158,6 +155,54 @@ export function registerAiHandlers(): void {
     if (typeof sessionId !== 'string') return
     running.get(sessionId)?.abort()
   })
+
+  // 手动压缩：把较早的、已经结束的轮次折叠成摘要（原文仍保留在日志里）。
+  // 模型沿用该会话最近一次请求的配置；正在执行的会话不允许并发压缩。
+  ipcMain.handle(
+    AI_CHANNELS.compactSession,
+    async (event, cwd: string, id: string): Promise<AiCompactionResult> => {
+      const project = requireProjectPath(cwd)
+      assertSessionId(id)
+      if (running.has(id)) {
+        throw new Error('该会话正在执行，请等本轮结束后再压缩')
+      }
+      const events = await sessions.events(project, id)
+      const modelConfigId = latestModelConfigId(events)
+      if (modelConfigId === null) {
+        throw new Error('该会话还没有可用的模型配置')
+      }
+      const model = toOpenAiConfig(findModelConfigById(modelConfigId))
+      const outcome = await compactSession({
+        sessions,
+        cwd: project,
+        sessionId: id,
+        model,
+        trigger: 'manual',
+        retainTurns: MANUAL_COMPACT_RETAIN_TURNS,
+        minUsageRatio: MANUAL_COMPACT_MIN_RATIO,
+        // 手动压缩不接受“停止生成”按钮：它独立于某一轮对话，用一次性的信号
+        signal: new AbortController().signal
+      })
+      if (outcome === null) {
+        throw new Error('没有可压缩的历史消息（只压缩已经结束的轮次）')
+      }
+      emitAiEvent(event.sender, id, {
+        type: 'compaction',
+        trigger: 'manual',
+        summary: outcome.summary,
+        shadowedMessages: outcome.shadowedMessages
+      })
+      emitAiEvent(event.sender, id, {
+        type: 'context-usage',
+        usage: {
+          usedTokens: outcome.estimatedTokens,
+          limitTokens: model.contextWindow,
+          estimated: true
+        }
+      })
+      return { shadowedMessages: outcome.shadowedMessages, summary: outcome.summary }
+    }
+  )
 
   // 会话元数据：文件归主进程管，渲染进程只拿摘要、只写标题
   ipcMain.handle(
@@ -515,18 +560,37 @@ async function startTurn(
  * 重开会话时用量面板要按同一口径展示；模型被删除或读取失败时退回默认值。
  */
 function sessionContextWindow(events: readonly SessionEvent[]): number {
+  const modelConfigId = latestModelConfigId(events)
+  if (modelConfigId === null) {
+    return DEFAULT_CONTEXT_WINDOW
+  }
+  try {
+    return findModelConfigById(modelConfigId).contextWindow
+  } catch {
+    return DEFAULT_CONTEXT_WINDOW
+  }
+}
+
+/** 会话最近一次请求所用模型的配置主键；还没有跑过对话时返回 null */
+function latestModelConfigId(events: readonly SessionEvent[]): number | null {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
-    if (event.type !== 'turn/start') {
-      continue
-    }
-    try {
-      return findModelConfigById(event.data.modelConfigId).contextWindow
-    } catch {
-      return DEFAULT_CONTEXT_WINDOW
+    if (event.type === 'turn/start') {
+      return event.data.modelConfigId
     }
   }
-  return DEFAULT_CONTEXT_WINDOW
+  return null
+}
+
+/** 数据库里的模型配置 → 主进程调模型用的连接配置（密钥不经渲染进程） */
+function toOpenAiConfig(model: ModelConfig): OpenAiConfig {
+  return {
+    baseUrl: model.baseUrl,
+    apiKey: model.apiKey,
+    modelName: model.modelName,
+    contextWindow: model.contextWindow,
+    reasoningEffort: model.reasoningEffort
+  }
 }
 
 /** 校验渲染进程传来的请求 */

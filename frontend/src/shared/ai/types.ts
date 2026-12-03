@@ -231,6 +231,12 @@ export interface AiContextUsage {
   usedTokens: number
   /** 上下文窗口上限 */
   limitTokens: number
+  /**
+   * 这个数字是本地估算而不是服务商计数。
+   * 只在压缩刚完成、下一次模型调用还没有返回真实 usage 时出现，
+   * 界面据此显示「约」，下一次 step/end 到达后自动变回真实值。
+   */
+  estimated?: boolean
 }
 
 /**
@@ -360,6 +366,18 @@ export type AiEvent =
   | { type: 'session-title'; title: string }
   /** 上下文用量变化：服务商返回真实 usage 后推送 */
   | { type: 'context-usage'; usage: AiContextUsage }
+  /**
+   * 一次上下文压缩完成：较早的历史已经折叠成摘要并写进会话日志。
+   * 界面据此插入一条压缩标记，不必重新载入整个会话。
+   */
+  | {
+      type: 'compaction'
+      /** 自动（接近窗口上限）或用户手动触发 */
+      trigger: 'auto' | 'manual'
+      summary: string
+      /** 折叠进摘要的模型可见消息条数 */
+      shadowedMessages: number
+    }
   | { type: 'approval-request'; requestId: string; toolName: string; reason: string }
   | { type: 'error'; message: string }
   | { type: 'turn-end'; reason: 'done' | 'aborted' | 'error' }
@@ -420,6 +438,18 @@ export type AiMessageView =
     }
   /** 每一轮结束的页脚：当前时间 + 复制本轮 AI 文本（Markdown） */
   | { kind: 'turn-footer'; id: string; time: number; turn: number; text: string }
+  /**
+   * 上下文压缩标记：这条之前的较早消息已经折叠成摘要。
+   * 原文仍完整保留在日志里，界面照旧展示；模型之后只读摘要与其后的消息。
+   */
+  | {
+      kind: 'compaction'
+      id: string
+      time: number
+      trigger: 'auto' | 'manual'
+      summary: string
+      shadowedMessages: number
+    }
   | {
       kind: 'tool'
       id: string
@@ -472,6 +502,14 @@ export interface AiSessionSummary {
   createdAt: number
   /** 最后活动时间（毫秒时间戳） */
   updatedAt: number
+}
+
+/** 手动压缩一个会话的结果：被折叠的消息条数与摘要正文 */
+export interface AiCompactionResult {
+  /** 折叠进摘要的模型可见消息条数 */
+  shadowedMessages: number
+  /** 摘要正文（同时已经写入会话日志） */
+  summary: string
 }
 
 /**
@@ -535,6 +573,11 @@ export interface AiAPI {
   onEvent: (listener: (payload: AiEventEnvelope) => void) => () => void
   /** 读取一个会话的历史消息（从 jsonl 日志重放）与执行状态 */
   loadMessages: (cwd: string, sessionId: string) => Promise<AiLoadedSession>
+  /**
+   * 手动压缩当前会话的较早历史：把已经结束的轮次折叠成一段摘要。
+   * 会话正在执行或没有可压缩的轮次时抛错。
+   */
+  compactSession: (cwd: string, sessionId: string) => Promise<AiCompactionResult>
   /**
    * 读取某轮对话中某个文件的改动基线（本轮第一次改动前的内容）。
    * 没有记录（旧会话、通过 bash 等工具改动）时返回 null。

@@ -13,6 +13,7 @@ import type { ChatMessage, ChatToolCall, OpenAiConfig, StreamDelta } from '../ll
 import { streamChat, toOpenAiTools } from '../llm/openai'
 import { buildSystemPrompt } from '../prompt'
 import { toAttachmentBlocks } from '../session/attachments'
+import { compactBeforeTurn } from '../session/compaction'
 import type { SessionStore } from '../session/store'
 import { generateTitle } from '../session/title'
 import type { SessionBlock } from '../session/types'
@@ -84,6 +85,25 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
   // 先落盘上一轮遗留的未闭合标记，再据此算出本轮编号
   const state = await sessions.ensure(request.cwd, request.sessionId)
   await sessions.settle(request.cwd, request.sessionId)
+
+  // 上下文接近窗口上限时，先把较早的轮次折叠成摘要，再组装本轮请求。
+  // 摘要写入日志后，下面的 initialMessages 会自然只读到摘要与其后的消息。
+  try {
+    await compactBeforeTurn({
+      sessions,
+      cwd: request.cwd,
+      sessionId: request.sessionId,
+      model,
+      signal,
+      emit
+    })
+  } catch (error) {
+    // 用户中止：本次压缩没有落盘，按正常流程开一轮再立即收尾，
+    // 日志里留下一个自洽的「已中止」轮次，而不是把异常抛到 IPC 之外
+    if (!signal.aborted) {
+      throw error
+    }
+  }
 
   const turn = state.turnCount + 1
   // 附件在落盘前整理成内容块：只有选中行带文本，文件/目录只记录路径与类型

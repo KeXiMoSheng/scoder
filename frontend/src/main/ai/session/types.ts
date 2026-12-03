@@ -120,6 +120,24 @@ export interface SessionEventMap {
   'step/end': { turn: number; step: number; usage?: AiTokenUsage }
   /** 一轮对话结束：正常完成、用户中止、出错或上次崩溃补记 */
   'turn/end': { turn: number; reason: StoredTurnEndReason }
+  /**
+   * 上下文压缩：把 throughSeq 之前的消息折叠成一段摘要。
+   *
+   * 日志不删除任何原文——展示层照常按事件回放，用户还能回看完整对话；
+   * 只有发给模型的重放（store.ts 的 replay）会以摘要消息替换被覆盖的部分。
+   */
+  'compaction/summary': {
+    /** 摘要正文（模型输出，已清洗） */
+    summary: string
+    /** 被折叠的最后一个事件的 seq（含）；之后的原文继续原样发送 */
+    throughSeq: number
+    /** 折叠的模型可见消息条数（含上一次压缩的摘要） */
+    shadowedMessages: number
+    /** 自动（接近窗口上限）还是用户手动触发 */
+    trigger: 'auto' | 'manual'
+    /** 压缩后模型可见上下文的估算 token；真实 usage 回来之前面板用它 */
+    estimatedTokens: number
+  }
 }
 
 /** 事件类型名 */

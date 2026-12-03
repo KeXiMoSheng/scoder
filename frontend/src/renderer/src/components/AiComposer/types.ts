@@ -1,5 +1,5 @@
 /** AiComposer 组件的对外类型定义 */
-import type { AiAttachment, AiContextUsage } from '@shared/ai/types'
+import type { AiAttachment, AiCompactionResult, AiContextUsage } from '@shared/ai/types'
 
 export interface AiComposerProps {
   /** 没有可用会话时禁用输入与发送 */
@@ -24,4 +24,6 @@ export interface AiComposerProps {
   onSend: (text: string, modelConfigId: number, attachments: readonly AiAttachment[]) => void
   /** 中止当前正在执行的一轮对话；缺省时 running 状态下不提供停止入口 */
   onAbort?: () => void
+  /** 手动压缩当前会话的较早历史；缺省时用量面板里的压缩按钮不可用 */
+  onCompact?: () => Promise<AiCompactionResult>
 }
