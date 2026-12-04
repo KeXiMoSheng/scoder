@@ -1,6 +1,7 @@
 import {
   DEFAULT_FILE_SETTINGS,
   FILE_SETTINGS_LIMITS,
+  normalizeHiddenEntries,
   type FileSettings
 } from '../../shared/files/settings'
 import { requireDatabase } from './connection'
@@ -59,7 +60,11 @@ function coerceSettings(input: unknown): FileSettings {
       record.maxEditorFileMegabytes,
       FILE_SETTINGS_LIMITS.maxEditorFileMegabytes.min,
       DEFAULT_FILE_SETTINGS.maxEditorFileMegabytes
-    )
+    ),
+    hiddenEntries:
+      typeof record.hiddenEntries === 'string'
+        ? normalizeHiddenEntries(record.hiddenEntries)
+        : DEFAULT_FILE_SETTINGS.hiddenEntries
   }
 }
 
@@ -79,5 +84,9 @@ function requireSettings(input: unknown): FileSettings {
   if (typeof megabytes !== 'number' || !Number.isSafeInteger(megabytes) || megabytes < min) {
     throw new DbError(`文件大小上限必须是不小于 ${min} 的整数`, 'INVALID_ARGUMENT')
   }
-  return { maxEditorFileMegabytes: megabytes }
+  const hiddenEntries = record.hiddenEntries
+  if (typeof hiddenEntries !== 'string') {
+    throw new DbError('「不显示的条目」必须是英文逗号分隔的文本', 'INVALID_ARGUMENT')
+  }
+  return { maxEditorFileMegabytes: megabytes, hiddenEntries: normalizeHiddenEntries(hiddenEntries) }
 }

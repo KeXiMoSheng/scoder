@@ -16,6 +16,7 @@ import { WORKSPACE_CHANNELS } from '../../shared/workspace/events'
 import type { EditorTabsSnapshot, RecentProject } from '../../shared/workspace/types'
 import { detectGitPath, nudgeGitStatusMonitors, probeGitVersion } from '../git'
 import { detectPowerShell7Path, probePowerShellVersion } from '../powershell'
+import { notifyLoadedTreeDirs } from '../files/watch'
 import { getAiRuntimeSettings, saveAiRuntimeSettings } from './app-settings'
 import { DbError } from './errors'
 import { getFileSettings, saveFileSettings } from './file-settings'
@@ -80,9 +81,15 @@ export function registerDatabaseHandlers(): void {
 
   // 文件限制：设置页读写，主进程在每次打开文本流时重新读取
   ipcMain.handle(FILE_SETTINGS_CHANNELS.get, (): FileSettings => getFileSettings())
-  ipcMain.handle(FILE_SETTINGS_CHANNELS.save, (_event, input: FileSettings): FileSettings =>
-    saveFileSettings(input)
-  )
+  ipcMain.handle(FILE_SETTINGS_CHANNELS.save, (event, input: FileSettings): FileSettings => {
+    const previous = getFileSettings()
+    const applied = saveFileSettings(input)
+    // 「不显示的条目」会改变目录列举结果：变了就让已打开的文件树重读一次
+    if (previous.hiddenEntries !== applied.hiddenEntries) {
+      notifyLoadedTreeDirs(event.sender)
+    }
+    return applied
+  })
 
   // 终端设置：PowerShell 7 路径由用户显式指定，没配置就使用系统自带的 5.1
   ipcMain.handle(TERMINAL_SETTINGS_CHANNELS.get, (): TerminalSettings => getTerminalSettings())

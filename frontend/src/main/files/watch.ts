@@ -14,7 +14,8 @@ import type { DirectoriesChangedEvent, FilesChangedEvent } from '../../shared/fi
  *
  * 只 watch 已加载目录与打开文件的父目录，而不是递归整个项目：
  * - 未展开目录在展开时自然读到最新内容，无需监听；
- * - 避免为 node_modules 等噪音目录建大量 inotify 句柄（文件树本就不显示它们）。
+ * - 只监听展开的那一层、不递归子目录，因此展开 node_modules 这类大目录也只增加一个句柄，
+ *   句柄总数仍受每窗口上限保护。
  */
 
 /** 变更推送的去抖间隔（ms）：保存、批量 git 操作会连续产生多个事件，合并成一次刷新 */
@@ -247,4 +248,19 @@ export function disposeAllDirectoryWatchers(): void {
   for (const state of Array.from(windowStates.values())) {
     disposeWindowState(state)
   }
+}
+
+/**
+ * 让一个窗口的文件树重读它已加载的全部目录。
+ * 供「目录列举结果整体变了」的设置变更使用：例如改了不显示的条目后，
+ * 已展开目录的条目集合不再与设置一致，重读一次即可同步。
+ * @param sender 目标窗口的渲染进程
+ */
+export function notifyLoadedTreeDirs(sender: WebContents): void {
+  const state = windowStates.get(sender.id)
+  if (!state || state.treeDirs.size === 0 || sender.isDestroyed()) {
+    return
+  }
+  const payload: DirectoriesChangedEvent = { dirs: Array.from(state.treeDirs) }
+  sender.send(FILES_CHANNELS.directoriesChanged, payload)
 }

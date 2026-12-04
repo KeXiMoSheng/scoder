@@ -45,7 +45,7 @@ export interface CodeEditorProps {
   onSendSelectionToAi: (attachment: AiAttachment) => void
   /** 磁盘上的文件被删除/重命名后，用户确认关闭标签：外层负责关闭标签并清理缓存 */
   onDeletedFromDisk?: (path: string) => void
-  /** 打开系统配置的「编辑器」分区（超限提示里的「调整大小上限」） */
+  /** 打开系统配置的「文件与编辑器」分区（超限提示里的「调整大小上限」） */
   onOpenEditorSettings?: () => void
   /** 重新检查令牌：从设置页返回后递增，用于重新判定当前文件是否超限 */
   recheckToken?: number

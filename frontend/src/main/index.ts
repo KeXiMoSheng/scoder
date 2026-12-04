@@ -15,7 +15,13 @@ import { basename, isAbsolute, join, relative, sep } from 'path'
 import * as pty from 'node-pty'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
-import { closeDatabase, getTerminalSettings, initDatabase, registerDatabaseHandlers } from './db'
+import {
+  closeDatabase,
+  getFileSettings,
+  getTerminalSettings,
+  initDatabase,
+  registerDatabaseHandlers
+} from './db'
 import { abortAllAiRuns, registerAiHandlers } from './ai'
 import { registerAppHandlers } from './app'
 import { registerBrowserHandlers } from './browser/ipc'
@@ -35,7 +41,11 @@ import { registerMemoryHandlers } from './memory/ipc'
 import { registerThemeHandlers } from './theme'
 import { detectPowerShell, probePowerShellVersion } from './powershell'
 import { FILES_CHANNELS } from '../shared/files/events'
-import { MAX_EDITOR_TEXT_BYTES } from '../shared/files/settings'
+import {
+  DEFAULT_FILE_SETTINGS,
+  MAX_EDITOR_TEXT_BYTES,
+  parseHiddenEntries
+} from '../shared/files/settings'
 import type {
   ContentSearchMatch,
   ContentSearchResult,
@@ -63,8 +73,26 @@ app.commandLine.appendSwitch('js-flags', '--max-old-space-size=8192')
 // 注意：打包后 is.dev 恒为 false，dev 通道必须靠版本号后缀区分，否则调试快捷键会被禁用
 const isDevChannel = is.dev || app.getVersion().includes('-dev')
 
-// 文件树中隐藏的噪音目录（版本库元数据与依赖缓存）
-const IGNORED_DIRECTORY_NAMES = new Set(['.git', 'node_modules', '__pycache__', '.venv'])
+/**
+ * 文件树里不显示的条目名，来自「设置 → 文件与编辑器 → 文件树」。
+ * 名字精确匹配、区分大小写，文件与目录一视同仁；设置读不出来时退回默认值，
+ * 存储坏了不该让文件树读不出目录。
+ * @returns 要跳过的名字集合
+ */
+function hiddenEntryNames(): ReadonlySet<string> {
+  try {
+    return new Set(parseHiddenEntries(getFileSettings().hiddenEntries))
+  } catch {
+    return new Set(parseHiddenEntries(DEFAULT_FILE_SETTINGS.hiddenEntries))
+  }
+}
+
+/**
+ * 名称搜索（树内搜索与快速打开）额外跳过的目录。
+ * 这些目录不含源码，遍历它们会让结果被依赖淹没，并把访问配额耗在依赖上；
+ * 「不显示的条目」里的名字另外跳过。
+ */
+const SEARCH_SKIPPED_DIRECTORY_NAMES = new Set(['node_modules', '__pycache__'])
 
 /** 超出单字符串上限时的统一错误：必须在读取前拦住，否则 V8 会抛底层英文错误 */
 function editorTextTooLargeError(): Error {
@@ -111,8 +139,9 @@ function registerFileSystemHandlers(): void {
         throw new Error('目录路径无效')
       }
       const dirents = await fs.readdir(dirPath, { withFileTypes: true })
+      const hidden = hiddenEntryNames()
       return dirents
-        .filter((dirent) => !(dirent.isDirectory() && IGNORED_DIRECTORY_NAMES.has(dirent.name)))
+        .filter((dirent) => !hidden.has(dirent.name))
         .map((dirent) => ({
           name: dirent.name,
           path: join(dirPath, dirent.name),
@@ -314,7 +343,7 @@ function registerFileSystemHandlers(): void {
     }
   )
 
-  // 按名称子串递归搜索（目录在前、名称升序的广度优先），跳过噪音目录
+  // 按名称子串递归搜索（目录在前、名称升序的广度优先），跳过不显示的条目与不含源码的依赖目录
   ipcMain.handle(
     FILES_CHANNELS.searchFiles,
     async (
@@ -345,6 +374,7 @@ function registerFileSystemHandlers(): void {
       const entries: FileEntry[] = []
       let visited = 0
       let truncated = false
+      const hidden = hiddenEntryNames()
       const pendingDirs: string[] = [rootPath]
       while (pendingDirs.length > 0 && !truncated) {
         const dirPath = pendingDirs.shift()
@@ -360,8 +390,11 @@ function registerFileSystemHandlers(): void {
         }
         dirents.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
         for (const dirent of dirents) {
+          if (hidden.has(dirent.name)) {
+            continue
+          }
           const isDirectory = dirent.isDirectory()
-          if (isDirectory && IGNORED_DIRECTORY_NAMES.has(dirent.name)) {
+          if (isDirectory && SEARCH_SKIPPED_DIRECTORY_NAMES.has(dirent.name)) {
             continue
           }
           visited += 1

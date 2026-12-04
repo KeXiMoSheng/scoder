@@ -33,7 +33,7 @@ const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: 'memory', label: '记忆', icon: Brain },
   { id: 'mcp', label: 'MCP 服务', icon: Plug },
   { id: 'themes', label: '主题', icon: Palette },
-  { id: 'files', label: '编辑器', icon: FileText },
+  { id: 'files', label: '文件与编辑器', icon: FileText },
   { id: 'terminal', label: '终端', icon: SquareTerminal },
   { id: 'git', label: 'Git', icon: GitBranch },
   { id: 'about', label: '关于', icon: Info }

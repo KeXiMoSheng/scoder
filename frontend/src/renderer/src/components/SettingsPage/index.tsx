@@ -32,7 +32,7 @@ const SECTION_LABELS: Record<SettingsSectionId, string> = {
   memory: '记忆',
   mcp: 'MCP 服务',
   themes: '主题',
-  files: '编辑器',
+  files: '文件与编辑器',
   terminal: '终端',
   git: 'Git',
   about: '关于'

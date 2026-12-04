@@ -111,7 +111,7 @@ function App(): React.JSX.Element {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [searchPalette, setSearchPalette] = useState<SearchPaletteMode | null>(null)
   const [replaceMode, setReplaceMode] = useState(false)
-  // 设置页打开时定位的分区（编辑器超限提示跳转「编辑器」用）
+  // 设置页打开时定位的分区（编辑器超限提示跳转「文件与编辑器」用）
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('models')
   // 关闭设置页后递增：通知编辑器重新判定当前文件是否超限
   const [settingsVersion, setSettingsVersion] = useState(0)

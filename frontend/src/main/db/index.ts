@@ -21,6 +21,7 @@ export { getModelImportForm, saveModelImportForm } from './model-import-settings
 export { getAiRuntimeSettings } from './app-settings'
 export { getTerminalSettings } from './terminal-settings'
 export { getGitSettings } from './git-settings'
+export { getFileSettings } from './file-settings'
 export {
   createMcpServer,
   deleteMcpServer,

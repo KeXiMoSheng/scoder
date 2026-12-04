@@ -5,18 +5,27 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '../ui/field'
 import { Input } from '../ui/input'
 import { Skeleton } from '../ui/skeleton'
-import { DEFAULT_FILE_SETTINGS, FILE_SETTINGS_LIMITS } from '@shared/files/settings'
+import {
+  DEFAULT_FILE_SETTINGS,
+  FILE_SETTINGS_LIMITS,
+  normalizeHiddenEntries,
+  parseHiddenEntries
+} from '@shared/files/settings'
 import type { FileSettings as FileSettingsValue } from '@shared/files/settings'
 import type { ChangeEvent, FormEvent } from 'react'
 
 /** 表单状态：数字用字符串保存，避免输入框清空时被强制拉回默认值 */
 interface FormState {
   maxEditorFileMegabytes: string
+  hiddenEntries: string
 }
 
 /** 设置 → 表单 */
 function toForm(settings: FileSettingsValue): FormState {
-  return { maxEditorFileMegabytes: String(settings.maxEditorFileMegabytes) }
+  return {
+    maxEditorFileMegabytes: String(settings.maxEditorFileMegabytes),
+    hiddenEntries: settings.hiddenEntries
+  }
 }
 
 /** 表单 → 设置；字段非法时返回可直接展示的错误消息 */
@@ -26,10 +35,17 @@ function parseForm(form: FormState): FileSettingsValue | string {
   if (!Number.isSafeInteger(value) || value < min) {
     return `文件大小上限必须是不小于 ${min} 的整数`
   }
-  return { maxEditorFileMegabytes: value }
+  // 只支持名字：带路径分隔符的条目永远匹配不到，提前说明比默默无效好
+  if (parseHiddenEntries(form.hiddenEntries).some((name) => /[/\\]/u.test(name))) {
+    return '不显示的条目只写名字，不能包含 / 或 \\'
+  }
+  return {
+    maxEditorFileMegabytes: value,
+    hiddenEntries: normalizeHiddenEntries(form.hiddenEntries)
+  }
 }
 
-/** 编辑器设置分区：控制编辑器打开文本文件时的体积上限，保存后对新打开的文件生效 */
+/** 文件与编辑器设置分区：控制文件树隐藏哪些条目，以及编辑器打开文本文件的体积上限 */
 export default function FileSettings(): React.JSX.Element {
   const [form, setForm] = useState<FormState>(() => toForm(DEFAULT_FILE_SETTINGS))
   const [loading, setLoading] = useState(true)
@@ -65,7 +81,13 @@ export default function FileSettings(): React.JSX.Element {
   const updateField = useCallback((event: ChangeEvent<HTMLInputElement>): void => {
     const { value } = event.target
     setSaved(false)
-    setForm({ maxEditorFileMegabytes: value })
+    setForm((current) => ({ ...current, maxEditorFileMegabytes: value }))
+  }, [])
+
+  const updateHiddenEntries = useCallback((event: ChangeEvent<HTMLInputElement>): void => {
+    const { value } = event.target
+    setSaved(false)
+    setForm((current) => ({ ...current, hiddenEntries: value }))
   }, [])
 
   const handleSubmit = useCallback(
@@ -114,9 +136,9 @@ export default function FileSettings(): React.JSX.Element {
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6">
       <div>
-        <h1 className="text-lg font-semibold text-fg">编辑器</h1>
+        <h1 className="text-lg font-semibold text-fg">文件与编辑器</h1>
         <p className="mt-1 leading-[1.6] text-dim">
-          控制编辑器打开普通文本文件的体积上限。超过上限的文件不读取，可以在打开提示里选择继续打开，或回到这里调整；保存后对下次打开生效。
+          控制文件树里不显示哪些条目，以及编辑器打开普通文本文件的体积上限。超过上限的文件不读取，可以在打开提示里选择继续打开，或回到这里调整；保存后对下次打开生效。
         </p>
       </div>
 
@@ -127,6 +149,33 @@ export default function FileSettings(): React.JSX.Element {
       ) : null}
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-6">
+        <Card className="gap-5 py-5">
+          <CardHeader>
+            <CardTitle className="text-sm">文件树</CardTitle>
+            <CardDescription className="text-[12px]">
+              列在这里的名字不会出现在文件树里，多个用英文逗号分隔；文件与目录都适用。留空则全部显示。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <FieldGroup className="gap-5">
+              <Field>
+                <FieldLabel htmlFor="file-hidden-entries">不显示的条目</FieldLabel>
+                <Input
+                  id="file-hidden-entries"
+                  value={form.hiddenEntries}
+                  onChange={updateHiddenEntries}
+                  placeholder={DEFAULT_FILE_SETTINGS.hiddenEntries}
+                  spellCheck={false}
+                />
+                <FieldDescription>
+                  默认 {DEFAULT_FILE_SETTINGS.hiddenEntries}
+                  ；只按名字精确匹配（区分大小写），不支持通配符与路径，改完保存后已打开的文件树立即刷新。
+                </FieldDescription>
+              </Field>
+            </FieldGroup>
+          </CardContent>
+        </Card>
+
         <Card className="gap-5 py-5">
           <CardHeader>
             <CardTitle className="text-sm">文件大小</CardTitle>
