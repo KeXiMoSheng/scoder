@@ -11,7 +11,7 @@ import { imageDataUrl, readToolImageBytes, readToolImageDataUrl } from '../image
 import type { ToolImageRef } from '../images/types'
 import type { ChatMessage, ChatToolCall, OpenAiConfig, StreamDelta } from '../llm/openai'
 import { streamChat, toOpenAiTools } from '../llm/openai'
-import { buildSystemPrompt } from '../prompt'
+import { buildSystemPrompt, DEFAULT_MEMORY_CONTEXT, type MemoryPromptContext } from '../prompt'
 import { toAttachmentBlocks } from '../session/attachments'
 import { compactBeforeTurn } from '../session/compaction'
 import type { SessionStore } from '../session/store'
@@ -51,6 +51,11 @@ export interface RunTurnOptions {
   /** 当前已连接的 MCP 服务端：进入系统提示，为空时提示词里没有 MCP 段落 */
   mcpServers?: readonly McpPromptServer[]
   /**
+   * 本轮的记忆上下文：已保存的记忆与两个开关，进入系统提示。
+   * 与 settings 一样由调用方从本地库读取，循环本身不碰数据库。
+   */
+  memory?: MemoryPromptContext
+  /**
    * 本轮模型的输入能力：决定下发哪些工具、历史图片怎么重放、提示词写哪几段。
    * 由调用方解析后传入（见 capabilities.ts），循环本身不判断模型。
    */
@@ -79,7 +84,8 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
     emit,
     signal,
     settings,
-    capabilities
+    capabilities,
+    memory = DEFAULT_MEMORY_CONTEXT
   } = options
   const { vision: supportsVision } = capabilities
   // 先落盘上一轮遗留的未闭合标记，再据此算出本轮编号
@@ -120,7 +126,8 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
     request,
     attachments,
     options.mcpServers ?? [],
-    supportsVision
+    supportsVision,
+    memory
   )
   // 文本模型不下发 read_image：工具列表里没有它，模型就不会为一次注定失败的调用付费
   const tools = toOpenAiTools(
@@ -344,7 +351,8 @@ async function initialMessages(
   request: AiSendRequest,
   attachments: readonly SessionBlock[],
   mcpServers: readonly McpPromptServer[],
-  supportsVision: boolean
+  supportsVision: boolean,
+  memory: MemoryPromptContext
 ): Promise<ChatMessage[]> {
   // 文本模型不回放历史图片：它们本来就看不了，发过去只会被网关拒绝
   // 文本模型不回放历史图片：它们本来就看不了，发过去只会被网关拒绝
@@ -352,9 +360,13 @@ async function initialMessages(
   const history = await sessions.history(request.cwd, request.sessionId, loadImage)
   const systemMessage: ChatMessage = {
     role: 'system',
-    content: buildSystemPrompt(request.cwd, process.platform, mcpServers, {
-      vision: supportsVision
-    })
+    content: buildSystemPrompt(
+      request.cwd,
+      process.platform,
+      mcpServers,
+      { vision: supportsVision },
+      memory
+    )
   }
   const messageBlocks: SessionBlock[] = [
     ...(request.prompt.length > 0 ? [{ type: 'text' as const, text: request.prompt }] : []),

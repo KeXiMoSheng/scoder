@@ -32,6 +32,8 @@ import type {
   RemoteModelListRequest
 } from './model-config/types'
 import type { McpProbeResult, McpServerConfig, McpServerInput, McpServerView } from './mcp/types'
+import type { MemoryEntry, MemoryFilter, MemoryInput } from './memory/types'
+import type { MemoryRuntimeSettings } from './memory/settings'
 import type { TerminalSettings } from './terminal/settings'
 import type { TerminalCreateResult, TerminalDataEvent, TerminalExitEvent } from './terminal/types'
 import type { ImportedTheme, ThemeImportResult } from './theme/types'
@@ -210,6 +212,20 @@ export interface ScoderAPI {
   restartMcpServer: (id: number) => Promise<void>
   /** 订阅 MCP 服务端状态变化；返回取消订阅函数 */
   onMcpServerStatus: (callback: (view: McpServerView) => void) => () => void
+  /** 列出长期记忆：缺省返回全部（全局 + 各项目），面板按条件过滤 */
+  listMemories: (filter?: MemoryFilter) => Promise<MemoryEntry[]>
+  /** 新建一条记忆：面板手工添加，内容重复时更新原条 */
+  createMemory: (input: MemoryInput) => Promise<MemoryEntry>
+  /** 修改一条记忆 */
+  updateMemory: (id: number, input: MemoryInput) => Promise<MemoryEntry>
+  /** 删除一条记忆；false 表示本来就不存在 */
+  deleteMemory: (id: number) => Promise<boolean>
+  /** 按作用域清空记忆；返回删掉的条数 */
+  clearMemories: (filter: MemoryFilter) => Promise<number>
+  /** 读取记忆开关（自动生成 / 记忆检索） */
+  getMemorySettings: () => Promise<MemoryRuntimeSettings>
+  /** 保存记忆开关 */
+  saveMemorySettings: (input: MemoryRuntimeSettings) => Promise<MemoryRuntimeSettings>
   /** 读取应用基础信息（版本号与官方仓库地址），供设置页「关于」展示 */
   getAppInfo: () => Promise<AppInfo>
   /** 在系统浏览器中打开官方 GitHub 仓库 */

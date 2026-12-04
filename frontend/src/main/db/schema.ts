@@ -12,7 +12,7 @@ export const APPLICATION_ID = 0x53434f44
  * 当前库结构版本。
  * 加表/加字段时：递增此常量，并在 MIGRATIONS 末尾追加一步；不要修改已发布的历史步骤。
  */
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 /** 一次结构升级：只在库的 user_version 小于该步版本时执行一次 */
 interface Migration {
@@ -75,6 +75,31 @@ const CREATE_MCP_SERVERS_SQL = `
 `
 
 /**
+ * 长期记忆表。
+ * scope 为 global 时 project_path 恒为空串；为 project 时存工作区根目录。
+ * 唯一索引用 (scope, project_path, title)：同一作用域里标题相同即同一条记忆，
+ * 模型重复记录同一件事时更新原条而不是堆出重复记录。
+ */
+const CREATE_MEMORIES_SQL = `
+  CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    project_path TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'info',
+    title TEXT NOT NULL,
+    keywords TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'agent',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_identity
+    ON memories (scope, project_path, title);
+  CREATE INDEX IF NOT EXISTS idx_memories_scope
+    ON memories (scope, project_path, updated_at DESC);
+`
+
+/**
  * 有序迁移列表，版本必须从 1 开始连续递增。
  * 旧库启动时会按版本号自动补齐缺的结构。
  */
@@ -117,6 +142,11 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 6,
     description: 'MCP 服务端配置表',
     up: (db) => db.exec(CREATE_MCP_SERVERS_SQL)
+  },
+  {
+    version: 7,
+    description: '长期记忆表',
+    up: (db) => db.exec(CREATE_MEMORIES_SQL)
   }
 ]
 

@@ -5,6 +5,7 @@ import AiSettings from '../AiSettings'
 import FileSettings from '../FileSettings'
 import GitSettings from '../GitSettings'
 import McpSettings from '../McpSettings'
+import MemorySettings from '../MemorySettings'
 import ModelImport from '../ModelImport'
 import ModelSettings from '../ModelSettings'
 import SettingsSidebar from '../SettingsSidebar'
@@ -28,6 +29,7 @@ const SECTION_LABELS: Record<SettingsSectionId, string> = {
   models: '模型',
   import: '一键导入模型',
   ai: 'AI 助手',
+  memory: '记忆',
   mcp: 'MCP 服务',
   themes: '主题',
   files: '编辑器',
@@ -39,7 +41,8 @@ const SECTION_LABELS: Record<SettingsSectionId, string> = {
 /** 系统配置页：左侧分区导航 + 右侧设置内容，嵌入在标题栏下方的工作区位置 */
 export default function SettingsPage({
   onClose,
-  initialSection
+  initialSection,
+  projectPath
 }: SettingsPageProps): React.JSX.Element {
   const [section, setSection] = useState<SettingsSectionId>(initialSection ?? 'models')
 
@@ -72,6 +75,7 @@ export default function SettingsPage({
           {section === 'models' ? <ModelSettings onOpenImport={openImport} /> : null}
           {section === 'import' ? <ModelImport onOpenModels={openModels} /> : null}
           {section === 'ai' ? <AiSettings /> : null}
+          {section === 'memory' ? <MemorySettings projectPath={projectPath} /> : null}
           {section === 'mcp' ? <McpSettings /> : null}
           {section === 'themes' ? <ThemeSettings /> : null}
           {section === 'files' ? <FileSettings /> : null}

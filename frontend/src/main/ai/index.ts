@@ -27,6 +27,9 @@ import type {
 import type { ModelConfig } from '../../shared/model-config/types'
 import { findModelConfigById, getAiRuntimeSettings } from '../db'
 import { browserManager } from '../browser/manager'
+import { memoryService } from '../memory/service'
+import { getMemorySettings } from '../memory/settings'
+import { extractAndSave } from '../memory/extract'
 import { resolveModelCapabilities } from './capabilities'
 import { mcpManager } from '../mcp/manager'
 import { CHANGE_SNAPSHOT_DIR_NAME, ChangeSnapshotStore } from './changes/snapshots'
@@ -530,6 +533,16 @@ async function startTurn(
   signal: AbortSignal,
   emit: (event: AiEvent) => void
 ): Promise<void> {
+  // 记忆开关与条目每轮现读：用户在设置页改完，下一条消息立即生效
+  const memorySettings = getMemorySettings()
+  // 收集本轮助手正文：自动提炼只读最终答复，不需要回放整段日志
+  let assistantText = ''
+  const emitWithCollect = (payload: AiEvent): void => {
+    if (payload.type === 'text-delta') {
+      assistantText += payload.text
+    }
+    emit(payload)
+  }
   try {
     const fs = await LocalFileSystem.create(request.cwd)
     await runTurn({
@@ -545,10 +558,27 @@ async function startTurn(
       settings: getAiRuntimeSettings(),
       // 已连接的 MCP 服务端同样现读：刚连上的工具这一轮就能用，说明文字进系统提示
       mcpServers: mcpManager.promptServers(),
+      memory: {
+        entries: memoryService.forPrompt(request.cwd),
+        autoGenerate: memorySettings.autoGenerate,
+        retrieval: memorySettings.retrieval
+      },
       capabilities: resolveModelCapabilities(model),
-      emit,
+      emit: emitWithCollect,
       signal
     })
+    // 自动生成：本轮正常结束后提炼记忆，失败只记日志，不影响已经结束的对话
+    if (memorySettings.autoGenerate && !signal.aborted && request.prompt.trim().length > 0) {
+      void extractAndSave({
+        model,
+        projectPath: request.cwd,
+        userText: request.prompt,
+        assistantText,
+        signal
+      }).catch((error: unknown) => {
+        console.warn('自动提炼记忆失败，已跳过', error)
+      })
+    }
   } catch (error) {
     emit({ type: 'error', message: errorMessage(error) })
     emit({ type: 'turn-end', reason: 'error' })

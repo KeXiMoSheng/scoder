@@ -1024,7 +1024,11 @@ function App(): React.JSX.Element {
         </div>
         {settingsOpen ? (
           <div className="absolute inset-0 z-20 flex bg-base">
-            <SettingsPage onClose={closeSettings} initialSection={settingsSection} />
+            <SettingsPage
+              onClose={closeSettings}
+              initialSection={settingsSection}
+              projectPath={projectPath}
+            />
           </div>
         ) : null}
       </div>

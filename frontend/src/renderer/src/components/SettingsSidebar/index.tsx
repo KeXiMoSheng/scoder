@@ -1,4 +1,5 @@
 import {
+  Brain,
   Bot,
   Download,
   FileText,
@@ -29,6 +30,7 @@ const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: 'models', label: '模型', icon: Bot },
   { id: 'import', label: '一键导入模型', icon: Download },
   { id: 'ai', label: 'AI 助手', icon: Sparkles },
+  { id: 'memory', label: '记忆', icon: Brain },
   { id: 'mcp', label: 'MCP 服务', icon: Plug },
   { id: 'themes', label: '主题', icon: Palette },
   { id: 'files', label: '编辑器', icon: FileText },

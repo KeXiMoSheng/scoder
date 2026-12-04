@@ -31,6 +31,7 @@ import { replaceFileContents, searchFileContents } from './files/search'
 import { registerModelImportHandlers } from './model-import'
 import { disposeAllGitStatusMonitors, registerGitStatusHandlers } from './git'
 import { disposeMcp, initMcp } from './mcp'
+import { registerMemoryHandlers } from './memory/ipc'
 import { registerThemeHandlers } from './theme'
 import { detectPowerShell, probePowerShellVersion } from './powershell'
 import { FILES_CHANNELS } from '../shared/files/events'
@@ -706,6 +707,8 @@ app.whenReady().then(() => {
     return
   }
   registerDatabaseHandlers()
+  // 长期记忆：面板读写本地记忆库，AI 工具与系统提示共用同一份数据
+  registerMemoryHandlers()
   // 一键导入模型：网络请求 + 批量落库，依赖 initDatabase 打开的库
   registerModelImportHandlers()
   // AI 通道依赖数据库（按 id 读模型配置），必须在 initDatabase 之后注册

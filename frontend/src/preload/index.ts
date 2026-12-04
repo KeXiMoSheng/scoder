@@ -32,6 +32,8 @@ import { MODEL_CONFIG_CHANNELS } from '../shared/model-config/events'
 import type { ModelConfigInput, RemoteModelListRequest } from '../shared/model-config/types'
 import { MCP_CHANNELS } from '../shared/mcp/events'
 import type { McpServerInput, McpServerView } from '../shared/mcp/types'
+import { MEMORY_CHANNELS } from '../shared/memory/events'
+import { MEMORY_SETTINGS_CHANNELS } from '../shared/memory/settings'
 import { TERMINAL_CHANNELS } from '../shared/terminal/events'
 import { TERMINAL_SETTINGS_CHANNELS, type TerminalSettings } from '../shared/terminal/settings'
 import type { TerminalDataEvent, TerminalExitEvent } from '../shared/terminal/types'
@@ -271,6 +273,14 @@ const api: ScoderAPI = {
     ipcRenderer.on(MCP_CHANNELS.status, listener)
     return () => ipcRenderer.removeListener(MCP_CHANNELS.status, listener)
   },
+  // 长期记忆：字段与 id 交给主进程，校验、去重与落库都在那边完成
+  listMemories: (filter) => ipcRenderer.invoke(MEMORY_CHANNELS.list, filter),
+  createMemory: (input) => ipcRenderer.invoke(MEMORY_CHANNELS.create, input),
+  updateMemory: (id, input) => ipcRenderer.invoke(MEMORY_CHANNELS.update, id, input),
+  deleteMemory: (id) => ipcRenderer.invoke(MEMORY_CHANNELS.delete, id),
+  clearMemories: (filter) => ipcRenderer.invoke(MEMORY_CHANNELS.clear, filter),
+  getMemorySettings: () => ipcRenderer.invoke(MEMORY_SETTINGS_CHANNELS.get),
+  saveMemorySettings: (input) => ipcRenderer.invoke(MEMORY_SETTINGS_CHANNELS.save, input),
   // 应用信息与官方仓库跳转：关于页展示版本号，点击地址交给系统浏览器
   getAppInfo: () => ipcRenderer.invoke(APP_CHANNELS.getInfo),
   openRepository: () => ipcRenderer.invoke(APP_CHANNELS.openRepository),

@@ -1,4 +1,33 @@
 import type { McpPromptServer } from '../../shared/mcp/types'
+import {
+  MEMORY_CATEGORY_META,
+  MEMORY_PROMPT_MAX_CHARS,
+  MEMORY_SCOPE_LABELS,
+  type MemoryEntry
+} from '../../shared/memory/types'
+
+/** 提示词里单条记忆正文的展示长度：长记忆只带开头，细节交给 memory_search */
+const MEMORY_ENTRY_PROMPT_CHARS = 200
+
+/**
+ * 系统提示里的记忆上下文：条目 + 两个开关。
+ * 开关来自设置页，决定是否附带条目、是否允许模型主动写入。
+ */
+export interface MemoryPromptContext {
+  /** 本轮可用的记忆（用户级 + 当前工作区的项目记忆） */
+  entries: readonly MemoryEntry[]
+  /** 是否开启自动生成：决定提示里是否鼓励模型主动记录 */
+  autoGenerate: boolean
+  /** 是否开启记忆检索：关闭时不附带已保存的条目 */
+  retrieval: boolean
+}
+
+/** 缺省上下文：没有记忆、自动生成关闭、检索开启 */
+export const DEFAULT_MEMORY_CONTEXT: MemoryPromptContext = {
+  entries: [],
+  autoGenerate: false,
+  retrieval: true
+}
 
 /** 提示词的可选能力开关：决定出现哪些段落 */
 export interface PromptCapabilities {
@@ -15,12 +44,14 @@ export interface PromptCapabilities {
  * @param platform 当前系统：决定 shell 语法提示，默认取运行时值
  * @param mcpServers 当前已连接的 MCP 服务端；为空时不出现 MCP 段落
  * @param capabilities 当前模型具备的能力；缺省按「不能看图」处理
+ * @param memory 进入本轮提示的记忆上下文：条目与两个开关
  */
 export function buildSystemPrompt(
   cwd: string,
   platform: NodeJS.Platform = process.platform,
   mcpServers: readonly McpPromptServer[] = [],
-  capabilities: PromptCapabilities = { vision: false }
+  capabilities: PromptCapabilities = { vision: false },
+  memory: MemoryPromptContext = DEFAULT_MEMORY_CONTEXT
 ): string {
   const sections = [
     roleSection(cwd),
@@ -40,6 +71,7 @@ export function buildSystemPrompt(
   if (mcp !== null) {
     sections.push(mcp)
   }
+  sections.push(memorySection(memory))
   sections.push(styleSection())
   return sections.join('\n\n')
 }
@@ -170,6 +202,60 @@ function browserSection(vision: boolean): string {
 /** 回答风格 */
 function styleSection(): string {
   return '回答风格：结论先行，引用文件时给出相对路径与行号；代码片段只保留必要的上下文。'
+}
+
+/**
+ * 长期记忆段落：写清什么时候写、写到哪一级、怎么找回，并遵守两个开关。
+ * 检索开启时，记忆清单按更新时间倒序附在后面，超出字符预算的部分提示模型用 memory_search 检索。
+ * @param memory 本轮的记忆上下文
+ */
+export function memorySection(memory: MemoryPromptContext): string {
+  const rules = [
+    '长期记忆的规则：',
+    '1. 用户明确说「记住……」时，用 memory_write 写成一条记忆：title 一句话概括，content 写清背景与结论，keywords 填便于检索的词，一条只讲一件事。',
+    '2. 写成本项目记忆（scope=project）时选对分类：convention（开发规范）、info（项目信息）、lesson（经验教训）；只有跨工作区通用的个人偏好才用 scope=global 的 preference。不要记录临时任务状态、能从代码或文件直接读到的内容，以及密码、密钥、令牌等敏感内容。',
+    memory.autoGenerate
+      ? '3. 自动生成已开启：对话中确认过的规范、项目背景与踩坑结论可以主动写入记忆，不必等用户开口；宁缺毋滥，拿不准就先不写。'
+      : '3. 自动生成已关闭：只有用户明确要求时才写记忆，不要自行记录。',
+    memory.retrieval
+      ? '4. 已保存的记忆随每条请求附在本节末尾，回答时直接使用、不要再问一遍；需要找没有列出的条目时用 memory_search 检索，用户要求忘掉某条时先检索出 id，再用 memory_forget 删除。'
+      : '4. 记忆检索已关闭：本节不附带已保存的记忆，不要主动引用；只有用户明确要求回顾过去记录时才用 memory_search 查一次。',
+    '5. 记忆是用户与你共同维护的事实，冲突时以用户当次的说法为准，并按新说法更新记忆。'
+  ]
+  return [rules.join('\n'), renderMemoryList(memory)].join('\n')
+}
+
+/**
+ * 记忆清单：一行一条，按字符预算截断，剩余条数给出检索提示。
+ * 检索关闭时不附条目，只留一句说明，避免模型以为“没有记忆”或自行编造。
+ * @param memory 本轮的记忆上下文
+ */
+function renderMemoryList(memory: MemoryPromptContext): string {
+  if (!memory.retrieval) {
+    return '已保存的记忆：记忆检索已关闭，本轮未附带。'
+  }
+  const memories = memory.entries
+  if (memories.length === 0) {
+    return '已保存的记忆：暂无。'
+  }
+  const lines: string[] = []
+  let used = 0
+  for (const entry of memories) {
+    const body =
+      entry.content.length > MEMORY_ENTRY_PROMPT_CHARS
+        ? `${entry.content.slice(0, MEMORY_ENTRY_PROMPT_CHARS)}…`
+        : entry.content
+    const line = `- #${entry.id} [${MEMORY_SCOPE_LABELS[entry.scope]} · ${MEMORY_CATEGORY_META[entry.category].label}] ${entry.title}：${body}`
+    if (used + line.length + 1 > MEMORY_PROMPT_MAX_CHARS) {
+      break
+    }
+    lines.push(line)
+    used += line.length + 1
+  }
+  const omitted = memories.length - lines.length
+  const body =
+    omitted > 0 ? [...lines, `- 另有 ${omitted} 条未列出，可用 memory_search 检索。`] : lines
+  return [`已保存的记忆（共 ${memories.length} 条）：`, ...body].join('\n')
 }
 
 /** 单个服务端说明的长度上限（字符）：服务端可能塞进来一整篇文档，不能让它挤掉规则 */
