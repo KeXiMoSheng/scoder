@@ -33,4 +33,27 @@ self.MonacoEnvironment = {
   }
 }
 
+// 应用内没有 LSP，也没有把项目的 tsconfig、路径别名、依赖类型与 JSON Schema 交给 Monaco：
+// 各语言服务按默认配置检查时，会把 import 判成「找不到模块」、把隐式 any 判成错误、
+// 把 JSON 判成不在 schema 内、把新 CSS 语法判成未知属性，编辑器与只读的改动审查里都会
+// 出现成片红线。这些语言服务的诊断统一由自身的 modeConfiguration.diagnostics 控制，
+// 这里把所有自带语言服务（TS/JS、JSON、CSS/SCSS/LESS、HTML/Handlebars/Razor）的诊断都关掉：
+// 语法高亮、补全、悬停、折叠与格式化照常，只是不再报错。
+function disableDiagnostics<M extends { diagnostics?: boolean }>(defaults: {
+  readonly modeConfiguration: M
+  setModeConfiguration(modeConfiguration: M): void
+}): void {
+  defaults.setModeConfiguration({ ...defaults.modeConfiguration, diagnostics: false })
+}
+
+disableDiagnostics(monaco.typescript.typescriptDefaults)
+disableDiagnostics(monaco.typescript.javascriptDefaults)
+disableDiagnostics(monaco.json.jsonDefaults)
+disableDiagnostics(monaco.css.cssDefaults)
+disableDiagnostics(monaco.css.scssDefaults)
+disableDiagnostics(monaco.css.lessDefaults)
+disableDiagnostics(monaco.html.htmlDefaults)
+disableDiagnostics(monaco.html.handlebarDefaults)
+disableDiagnostics(monaco.html.razorDefaults)
+
 export { monaco }
