@@ -1,11 +1,6 @@
 import { useState } from 'react'
 import { formatContextWindow } from '@shared/ai/context'
-import {
-  MODEL_CONTEXT_WINDOW_OPTIONS,
-  MODEL_REASONING_EFFORT_OPTIONS,
-  type ModelContextWindow,
-  type ModelReasoningEffort
-} from '@shared/model-config/types'
+import { contextWindowOptions, reasoningEffortOptions } from '@shared/model-config/options'
 import { extractErrorMessage } from '../../lib/errorMessage'
 import {
   DropdownMenuLabel,
@@ -27,6 +22,9 @@ export function CallSettingsFields({ model, onSave }: CallSettingsFieldsProps): 
 
   const contextWindow = draft?.contextWindow ?? model.contextWindow
   const reasoningEffort = draft?.reasoningEffort ?? model.reasoningEffort
+  // 一键导入时记录的该模型档位；旧配置没有元数据时回退到通用档位
+  const contextOptions = contextWindowOptions(model)
+  const effortOptions = reasoningEffortOptions(model)
 
   const persist = (next: ModelCallSettingsValue): void => {
     setError(null)
@@ -40,11 +38,11 @@ export function CallSettingsFields({ model, onSave }: CallSettingsFieldsProps): 
   }
 
   const chooseContextWindow = (value: string): void => {
-    persist({ contextWindow: Number(value) as ModelContextWindow, reasoningEffort })
+    persist({ contextWindow: Number(value), reasoningEffort })
   }
 
   const chooseReasoningEffort = (value: string): void => {
-    persist({ contextWindow, reasoningEffort: value as ModelReasoningEffort })
+    persist({ contextWindow, reasoningEffort: value })
   }
 
   // preventDefault：点选项后保持菜单展开，方便连续调整另一组
@@ -56,7 +54,7 @@ export function CallSettingsFields({ model, onSave }: CallSettingsFieldsProps): 
         上下文窗口
       </DropdownMenuLabel>
       <DropdownMenuRadioGroup value={String(contextWindow)} onValueChange={chooseContextWindow}>
-        {MODEL_CONTEXT_WINDOW_OPTIONS.map((option) => (
+        {contextOptions.map((option) => (
           <DropdownMenuRadioItem
             key={option}
             value={String(option)}
@@ -74,7 +72,7 @@ export function CallSettingsFields({ model, onSave }: CallSettingsFieldsProps): 
         思考深度
       </DropdownMenuLabel>
       <DropdownMenuRadioGroup value={reasoningEffort} onValueChange={chooseReasoningEffort}>
-        {MODEL_REASONING_EFFORT_OPTIONS.map((option) => (
+        {effortOptions.map((option) => (
           <DropdownMenuRadioItem
             key={option}
             value={option}

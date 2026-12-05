@@ -1,30 +1,39 @@
 import {
-  DEFAULT_MODEL_CONTEXT_WINDOW,
-  DEFAULT_MODEL_REASONING_EFFORT,
-  MODEL_CONTEXT_WINDOW_OPTIONS,
-  MODEL_REASONING_EFFORT_OPTIONS,
   type ModelConfig,
   type ModelConfigInput,
   type ModelContextWindow,
   type ModelImportResult,
   type ModelReasoningEffort
 } from '../../shared/model-config/types'
+import {
+  contextWindowOptions,
+  pickContextWindow,
+  pickReasoningEffort,
+  reasoningEffortOptions
+} from '../../shared/model-config/options'
 import { requireDatabase } from './connection'
 import { DbError } from './errors'
 
 /** 查询列固定列出，避免 SELECT * 在加字段后把多余列带进映射 */
 const MODEL_CONFIG_COLUMNS =
-  'id, provider_name, base_url, display_name, model_name, api_key, context_window, reasoning_effort, created_at, updated_at'
+  'id, provider_name, base_url, display_name, model_name, api_key, context_window, reasoning_effort, context_windows, reasoning_efforts, credits, created_at, updated_at'
 
 /** 新增行的语句：单条新建与批量导入共用同一份列顺序 */
 const INSERT_MODEL_CONFIG_SQL = `
-  INSERT INTO model_configs (provider_name, base_url, display_name, model_name, api_key, context_window, reasoning_effort)
-  VALUES (@providerName, @baseUrl, @displayName, @modelName, @apiKey, @contextWindow, @reasoningEffort)
+  INSERT INTO model_configs (
+    provider_name, base_url, display_name, model_name, api_key,
+    context_window, reasoning_effort, context_windows, reasoning_efforts, credits
+  )
+  VALUES (
+    @providerName, @baseUrl, @displayName, @modelName, @apiKey,
+    @contextWindow, @reasoningEffort, @contextWindows, @reasoningEfforts, @credits
+  )
 `
 
 /**
  * 覆盖已有行的语句：单条更新与批量导入共用同一份列顺序。
- * 窗口与思考深度用 COALESCE：调用方没传（如一键导入）时保留用户已经调过的值。
+ * 档位列表与倍率用 COALESCE：调用方没传（如设置页表单）时保留一键导入写入的元数据；
+ * 窗口与思考深度在写入前已按模型档位解析，直接落库。
  */
 const UPDATE_MODEL_CONFIG_SQL = `
   UPDATE model_configs
@@ -33,8 +42,11 @@ const UPDATE_MODEL_CONFIG_SQL = `
       display_name = @displayName,
       model_name = @modelName,
       api_key = @apiKey,
-      context_window = COALESCE(@contextWindow, context_window),
-      reasoning_effort = COALESCE(@reasoningEffort, reasoning_effort),
+      context_window = @contextWindow,
+      reasoning_effort = @reasoningEffort,
+      context_windows = COALESCE(@contextWindows, context_windows),
+      reasoning_efforts = COALESCE(@reasoningEfforts, reasoning_efforts),
+      credits = COALESCE(@credits, credits),
       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
   WHERE id = @id
 `
@@ -52,12 +64,17 @@ interface ModelConfigRow {
   api_key: string
   context_window: number
   reasoning_effort: string
+  context_windows: string
+  reasoning_efforts: string
+  credits: string
   created_at: string
   updated_at: string
 }
 
 /** 行记录 → 渲染进程共享类型（snake_case → camelCase） */
 function toModelConfig(row: ModelConfigRow): ModelConfig {
+  const contextWindows = parseNumberList(row.context_windows)
+  const reasoningEfforts = parseStringList(row.reasoning_efforts)
   return {
     id: row.id,
     providerName: row.provider_name,
@@ -65,53 +82,124 @@ function toModelConfig(row: ModelConfigRow): ModelConfig {
     displayName: row.display_name,
     modelName: row.model_name,
     apiKey: row.api_key,
-    contextWindow: readContextWindow(row.context_window),
-    reasoningEffort: readReasoningEffort(row.reasoning_effort),
+    contextWindow: pickContextWindow(contextWindowOptions({ contextWindows }), row.context_window),
+    reasoningEffort: pickReasoningEffort(
+      reasoningEffortOptions({ reasoningEfforts }),
+      row.reasoning_effort
+    ),
+    contextWindows,
+    reasoningEfforts,
+    credits: row.credits ?? '',
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
 }
 
-/** 读库时的兜底：手工改库出现未知值时不让整张列表失败 */
-function readContextWindow(value: number): ModelContextWindow {
-  return (MODEL_CONTEXT_WINDOW_OPTIONS as readonly number[]).includes(value)
-    ? (value as ModelContextWindow)
-    : DEFAULT_MODEL_CONTEXT_WINDOW
+/** JSON 列 → 数组；列损坏或不是数组时按空数组处理，不让整张列表失败 */
+function parseJsonArray(value: string): unknown[] {
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
 }
 
-/** 读库时的兜底：未知思考深度退回默认值 */
-function readReasoningEffort(value: string): ModelReasoningEffort {
-  return (MODEL_REASONING_EFFORT_OPTIONS as readonly string[]).includes(value)
-    ? (value as ModelReasoningEffort)
-    : DEFAULT_MODEL_REASONING_EFFORT
+/** 读库时的兜底：只认正整数档位，去重后升序 */
+function parseNumberList(value: string): number[] {
+  const result: number[] = []
+  for (const item of parseJsonArray(value)) {
+    if (typeof item === 'number' && Number.isInteger(item) && item > 0 && !result.includes(item)) {
+      result.push(item)
+    }
+  }
+  return result.sort((left, right) => left - right)
 }
 
-/** 写入时的校验：只接受固定档位，缺省（undefined/null）表示沿用原值 */
+/** 读库时的兜底：只认非空字符串档位，按原顺序去重 */
+function parseStringList(value: string): string[] {
+  const result: string[] = []
+  for (const item of parseJsonArray(value)) {
+    const option = typeof item === 'string' ? item.trim() : ''
+    if (option && !result.includes(option)) {
+      result.push(option)
+    }
+  }
+  return result
+}
+
+/** 写入时的校验：上下文窗口必须是正整数；缺省（undefined/null）表示沿用原值 */
 function normalizeContextWindow(value: unknown): ModelContextWindow | undefined {
   if (value === undefined || value === null) {
     return undefined
   }
-  if (
-    typeof value !== 'number' ||
-    !(MODEL_CONTEXT_WINDOW_OPTIONS as readonly number[]).includes(value)
-  ) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
     throw new DbError('上下文窗口大小无效', 'INVALID_ARGUMENT')
   }
-  return value as ModelContextWindow
+  return value
 }
 
-/** 写入时的思考深度校验，规则与上下文窗口一致 */
+/** 写入时的思考深度校验：去空白后不允许为空 */
 function normalizeReasoningEffort(value: unknown): ModelReasoningEffort | undefined {
   if (value === undefined || value === null) {
     return undefined
   }
-  if (
-    typeof value !== 'string' ||
-    !(MODEL_REASONING_EFFORT_OPTIONS as readonly string[]).includes(value)
-  ) {
+  if (typeof value !== 'string' || value.trim().length === 0) {
     throw new DbError('思考深度无效', 'INVALID_ARGUMENT')
   }
-  return value as ModelReasoningEffort
+  return value.trim()
+}
+
+/** 档位列表校验：只接受正整数，去重后升序；空数组表示没有元数据 */
+function normalizeNumberList(value: unknown, label: string): number[] | undefined {
+  if (value === undefined || value === null) {
+    return undefined
+  }
+  if (!Array.isArray(value)) {
+    throw new DbError(`${label}无效`, 'INVALID_ARGUMENT')
+  }
+  const result: number[] = []
+  for (const item of value) {
+    if (typeof item !== 'number' || !Number.isInteger(item) || item <= 0) {
+      throw new DbError(`${label}无效`, 'INVALID_ARGUMENT')
+    }
+    if (!result.includes(item)) {
+      result.push(item)
+    }
+  }
+  return result.sort((left, right) => left - right)
+}
+
+/** 思考深度档位校验：只接受非空字符串，按原顺序去重 */
+function normalizeStringList(value: unknown, label: string): string[] | undefined {
+  if (value === undefined || value === null) {
+    return undefined
+  }
+  if (!Array.isArray(value)) {
+    throw new DbError(`${label}无效`, 'INVALID_ARGUMENT')
+  }
+  const result: string[] = []
+  for (const item of value) {
+    const option = typeof item === 'string' ? item.trim() : ''
+    if (!option) {
+      throw new DbError(`${label}无效`, 'INVALID_ARGUMENT')
+    }
+    if (!result.includes(option)) {
+      result.push(option)
+    }
+  }
+  return result
+}
+
+/** 倍率是展示字符串（如 x0.69），去空白即可；空串表示本次不更新 */
+function normalizeCredits(value: unknown): string | undefined {
+  if (value === undefined || value === null) {
+    return undefined
+  }
+  if (typeof value !== 'string') {
+    throw new DbError('消耗倍率无效', 'INVALID_ARGUMENT')
+  }
+  return value.trim()
 }
 
 /**
@@ -125,6 +213,9 @@ function normalizeInput(input: ModelConfigInput): ModelConfigInput {
   const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
   const contextWindow = normalizeContextWindow(input.contextWindow)
   const reasoningEffort = normalizeReasoningEffort(input.reasoningEffort)
+  const contextWindows = normalizeNumberList(input.contextWindows, '上下文窗口档位')
+  const reasoningEfforts = normalizeStringList(input.reasoningEfforts, '思考深度档位')
+  const credits = normalizeCredits(input.credits)
   const normalized: ModelConfigInput = {
     providerName: text(input.providerName),
     baseUrl: text(input.baseUrl),
@@ -132,7 +223,12 @@ function normalizeInput(input: ModelConfigInput): ModelConfigInput {
     modelName: text(input.modelName),
     apiKey: text(input.apiKey),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
-    ...(reasoningEffort !== undefined ? { reasoningEffort } : {})
+    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    // 数组缺省表示“本次没有携带元数据”：新建落空值，更新保留库里原值；
+    // 显式空数组表示服务商不再提供档位，需要清空元数据
+    ...(contextWindows !== undefined ? { contextWindows } : {}),
+    ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+    ...(credits ? { credits } : {})
   }
   if (!normalized.providerName) {
     throw new DbError('供应商名不能为空', 'INVALID_ARGUMENT')
@@ -180,22 +276,65 @@ export function findModelConfigById(id: number): ModelConfig {
   return toModelConfig(row)
 }
 
-/** 新建/导入插入时的参数：未指定窗口与思考深度时落默认档位 */
+/** 新建/导入插入时的参数：窗口与思考深度从该模型自带的档位里挑默认值 */
 function insertValues(input: ModelConfigInput): Record<string, unknown> {
+  const contextWindows = input.contextWindows ?? []
+  const reasoningEfforts = input.reasoningEfforts ?? []
   return {
-    ...input,
-    contextWindow: input.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW,
-    reasoningEffort: input.reasoningEffort ?? DEFAULT_MODEL_REASONING_EFFORT
+    providerName: input.providerName,
+    baseUrl: input.baseUrl,
+    displayName: input.displayName,
+    modelName: input.modelName,
+    apiKey: input.apiKey,
+    contextWindow: pickContextWindow(contextWindowOptions({ contextWindows }), input.contextWindow),
+    reasoningEffort: pickReasoningEffort(
+      reasoningEffortOptions({ reasoningEfforts }),
+      input.reasoningEffort
+    ),
+    contextWindows: JSON.stringify(contextWindows),
+    reasoningEfforts: JSON.stringify(reasoningEfforts),
+    credits: input.credits ?? ''
   }
 }
 
-/** 更新参数：未指定的字段显式传 null，SQL 里的 COALESCE 会保留原值 */
-function updateValues(input: ModelConfigInput, id: number): Record<string, unknown> {
+/**
+ * 更新参数。
+ * - 设置页表单（preferInputCallSettings）：窗口与思考深度以表单提交值为准；
+ * - 一键导入（false）：当前档位重置为新档位的第一个，手改动过的值会被本次导入覆盖。
+ * 档位列表与倍率缺省时传 null，SQL 里的 COALESCE 会保留库里原值。
+ */
+function updateValues(
+  input: ModelConfigInput,
+  existing: ModelConfig,
+  preferInputCallSettings: boolean
+): Record<string, unknown> {
+  const contextWindows =
+    input.contextWindows !== undefined ? input.contextWindows : existing.contextWindows
+  const reasoningEfforts =
+    input.reasoningEfforts !== undefined ? input.reasoningEfforts : existing.reasoningEfforts
+  const desiredWindow = preferInputCallSettings
+    ? (input.contextWindow ?? existing.contextWindow)
+    : input.contextWindow
+  const desiredEffort = preferInputCallSettings
+    ? (input.reasoningEffort ?? existing.reasoningEffort)
+    : input.reasoningEffort
   return {
-    ...input,
-    id,
-    contextWindow: input.contextWindow ?? null,
-    reasoningEffort: input.reasoningEffort ?? null
+    providerName: input.providerName,
+    baseUrl: input.baseUrl,
+    displayName: input.displayName,
+    modelName: input.modelName,
+    apiKey: input.apiKey,
+    contextWindow: pickContextWindow(contextWindowOptions({ contextWindows }), desiredWindow),
+    reasoningEffort: pickReasoningEffort(
+      reasoningEffortOptions({ reasoningEfforts }),
+      desiredEffort
+    ),
+    contextWindows:
+      input.contextWindows !== undefined ? JSON.stringify(input.contextWindows) : null,
+    reasoningEfforts:
+      input.reasoningEfforts !== undefined ? JSON.stringify(input.reasoningEfforts) : null,
+    credits: input.credits ?? null,
+    id: existing.id
   }
 }
 
@@ -243,7 +382,8 @@ export function createModelConfigs(inputs: ModelConfigInput[]): ModelImportResul
         data.modelName
       ) as { id: number } | undefined
       if (existing) {
-        update.run(updateValues(data, existing.id))
+        const current = findModelConfigById(existing.id)
+        update.run(updateValues(data, current, false))
         updated.push(findModelConfigById(existing.id))
         continue
       }
@@ -258,7 +398,10 @@ export function createModelConfigs(inputs: ModelConfigInput[]): ModelImportResul
 export function updateModelConfig(id: number, input: ModelConfigInput): ModelConfig {
   assertId(id)
   const data = normalizeInput(input)
-  const result = requireDatabase().prepare(UPDATE_MODEL_CONFIG_SQL).run(updateValues(data, id))
+  const existing = findModelConfigById(id)
+  const result = requireDatabase()
+    .prepare(UPDATE_MODEL_CONFIG_SQL)
+    .run(updateValues(data, existing, true))
   if (result.changes === 0) {
     throw new DbError('模型配置不存在', 'MODEL_CONFIG_NOT_FOUND')
   }

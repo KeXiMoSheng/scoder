@@ -12,7 +12,7 @@ export const APPLICATION_ID = 0x53434f44
  * 当前库结构版本。
  * 加表/加字段时：递增此常量，并在 MIGRATIONS 末尾追加一步；不要修改已发布的历史步骤。
  */
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 /** 一次结构升级：只在库的 user_version 小于该步版本时执行一次 */
 interface Migration {
@@ -147,6 +147,18 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 7,
     description: '长期记忆表',
     up: (db) => db.exec(CREATE_MEMORIES_SQL)
+  },
+  {
+    version: 8,
+    description: '模型档位与消耗倍率',
+    // 档位与倍率来自一键导入时的 /models 响应；旧配置先存空数组/空串，走通用档位。
+    // 不改写已有 context_window：服务商没给档位时由读取层按通用档位展示。
+    up: (db) =>
+      db.exec(`
+        ALTER TABLE model_configs ADD COLUMN context_windows TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE model_configs ADD COLUMN reasoning_efforts TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE model_configs ADD COLUMN credits TEXT NOT NULL DEFAULT '';
+      `)
   }
 ]
 

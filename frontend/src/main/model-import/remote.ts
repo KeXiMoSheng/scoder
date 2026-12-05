@@ -11,7 +11,8 @@ const FALLBACK_PROVIDER = '未命名供应商'
 
 /**
  * 拉取 OpenAI 兼容的模型列表，并把每条记录映射成待导入的模型配置：
- * id → 模型名称，name → 模型显示名称，owned_by → 供应商名，Bearer 之后的内容 → API Key。
+ * id → 模型名称，name → 模型显示名称，owned_by → 供应商名，Bearer 之后的内容 → API Key；
+ * context_windows / reasoning_efforts / credits 一并带上，供选择器与设置页按模型展示档位与倍率。
  * 请求放在主进程：渲染进程直连第三方地址会被 CORS 拦住，密钥也不必落进页面请求。
  * @param request 模型请求地址、模型列表地址与 Authorization 头
  * @throws Error 地址非法、请求失败或响应不是可识别的模型列表
@@ -57,13 +58,21 @@ export async function fetchRemoteModels(
       continue
     }
     seen.add(modelName)
+    // 只认 context_windows；字段为空时保留空数组，由选择器回退到通用档位（默认 300k）
+    const contextWindows = numberList(item.context_windows)
+    // 只认 reasoning_efforts；字段为空时保留空数组，由选择器回退到默认档位 low / high / max
+    const reasoningEfforts = stringList(item.reasoning_efforts)
     models.push({
       providerName: text(item.owned_by) || fallbackProvider,
       baseUrl,
       // 展示名缺失时退回模型名称，避免出现空标题的卡片
       displayName: text(item.name) || modelName,
       modelName,
-      apiKey
+      apiKey,
+      contextWindows,
+      reasoningEfforts,
+      // 倍率是展示用字符串（如 x0.69），原样保存；缺失时留空，重复导入不会清掉旧值
+      ...(text(item.credits) ? { credits: text(item.credits) } : {})
     })
   }
   if (models.length === 0) {
@@ -162,4 +171,36 @@ function providerFromUrl(url: string): string {
 /** 任意值 → 去空白的字符串 */
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+/** 档位数组 → 去重升序的正整数；非法项忽略，避免一条脏数据让整次导入失败 */
+function numberList(value: unknown): number[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const result: number[] = []
+  for (const item of value) {
+    if (typeof item !== 'number' || !Number.isInteger(item) || item <= 0) {
+      continue
+    }
+    if (!result.includes(item)) {
+      result.push(item)
+    }
+  }
+  return result.sort((left, right) => left - right)
+}
+
+/** 档位数组 → 去重后的非空字符串；非法项忽略 */
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const result: string[] = []
+  for (const item of value) {
+    const option = text(item)
+    if (option && !result.includes(option)) {
+      result.push(option)
+    }
+  }
+  return result
 }

@@ -56,11 +56,21 @@ export default function ModelConfigCard({
             {config.baseUrl}
           </span>
         </div>
+        {config.credits ? (
+          <div className="flex min-w-0 gap-2">
+            <span className="shrink-0 text-dim">消耗倍率</span>
+            <span className="truncate text-fg tabular-nums">{config.credits}</span>
+          </div>
+        ) : null}
         <div className="flex min-w-0 gap-2">
           <span className="shrink-0 text-dim">上下文窗口</span>
-          <span className="truncate text-fg">
-            {formatContextWindow(config.contextWindow)} · 思考深度 {config.reasoningEffort}
+          <span className="truncate text-fg tabular-nums">
+            {formatContextWindow(config.contextWindow)}
           </span>
+        </div>
+        <div className="flex min-w-0 gap-2">
+          <span className="shrink-0 text-dim">思考深度</span>
+          <span className="truncate text-fg">{config.reasoningEffort}</span>
         </div>
       </CardContent>
     </Card>

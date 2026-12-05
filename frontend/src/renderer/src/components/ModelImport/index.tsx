@@ -106,8 +106,9 @@ export default function ModelImport({ onOpenModels }: ModelImportProps): React.J
         <h1 className="text-lg font-semibold text-fg">一键导入模型</h1>
         <p className="mt-1 leading-[1.6] text-dim">
           填写模型服务地址与列表地址，拉取后自动生成模型配置：模型名称取 id、显示名称取
-          name、供应商取 owned_by，API Key 取 Authorization 中 Bearer 之后的部分。
-          成功导入后会记住本次填写的信息，下次自动回填。
+          name、供应商取 owned_by，API Key 取 Authorization 中 Bearer 之后的部分；每个模型的
+          上下文窗口档位、思考深度档位与消耗倍率也会一并记录。成功导入后会记住本次填写的信息，
+          下次自动回填；重复导入会刷新这些信息，导入后也可以在「设置 → 模型」里调整档位。
         </p>
       </div>
 
