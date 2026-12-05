@@ -31,6 +31,19 @@ import type {
 const savedVersions = new WeakMap<monaco.editor.ITextModel, number>()
 
 /**
+ * 每个 model 对应的「应用内路径」，即打开文件时传入的 file.path。
+ * 对外上报脏状态（页签圆点、文件树圆点、附件等）一律用它，而不是 model.uri.fsPath：
+ * Windows 上 monaco 会把盘符转成小写（`C:\a\b` → `c:\a\b`），而页签与文件树的路径
+ * 来自主进程（盘符保持原样），两边写法不同会让脏状态永远查不到。
+ */
+const modelAppPaths = new WeakMap<monaco.editor.ITextModel, string>()
+
+/** 取 model 的应用内路径；未登记过时退回 uri.fsPath（与旧行为一致） */
+function appPathOf(model: monaco.editor.ITextModel): string {
+  return modelAppPaths.get(model) ?? model.uri.fsPath
+}
+
+/**
  * 每个 model 的编码：自动识别或手动切换的结果，保存时按它写回。
  * 与保存点一样跟随 model（而非组件实例），切标签或组件重挂载后不丢。
  */
@@ -260,11 +273,13 @@ export default function CodeEditor({
   /** 计算 model 相对保存点的脏状态并上报 */
   const syncDirty = useCallback(
     (model: monaco.editor.ITextModel): void => {
+      // 抑制集合与上报都用应用内路径：同一文件的两种写法（见 appPathOf）不能各存一份
+      const path = appPathOf(model)
       // 流式重载会先清空再增量灌入：抑制中间态上报，完成后再统一同步
-      if (suppressDirtyPathsRef.current.has(model.uri.fsPath)) {
+      if (suppressDirtyPathsRef.current.has(path)) {
         return
       }
-      reportDirty(model.uri.fsPath, isDirty(model))
+      reportDirty(path, isDirty(model))
     },
     [isDirty, reportDirty]
   )
@@ -373,7 +388,7 @@ export default function CodeEditor({
     const paths = monaco.editor
       .getModels()
       .filter((model) => model.uri.scheme === 'file')
-      .map((model) => model.uri.fsPath)
+      .map((model) => appPathOf(model))
     void window.api.setWatchedFiles(paths).catch(() => undefined)
   }, [])
 
@@ -400,7 +415,8 @@ export default function CodeEditor({
       meta: DiskFileMeta,
       force: boolean
     ): Promise<boolean> => {
-      const path = model.uri.fsPath
+      // 读写盘、提示与磁盘基线一律用应用内路径，避免与监听事件/页签的写法不一致
+      const path = appPathOf(model)
       if (!force && isDirty(model)) {
         return false
       }
@@ -472,21 +488,26 @@ export default function CodeEditor({
       if (!model) {
         return
       }
+      // 应用内路径：磁盘基线与外部变更提示都以它为 key，避免同一文件按两种写法各存一份
+      const appPath = appPathOf(model)
+      if (openingPathsRef.current.has(appPath)) {
+        return
+      }
       const info = await window.api.statFile(path)
       if (info === null) {
         // 外部删除或重命名（旧路径消失）统一按「已删除」提示，由用户决定是否关闭标签
-        diskMetaRef.current.delete(path)
+        diskMetaRef.current.delete(appPath)
         setExternalNotices((prev) => {
-          if (prev.get(path)?.kind === 'deleted') {
+          if (prev.get(appPath)?.kind === 'deleted') {
             return prev
           }
           const next = new Map(prev)
-          next.set(path, { kind: 'deleted' })
+          next.set(appPath, { kind: 'deleted' })
           return next
         })
         return
       }
-      const known = diskMetaRef.current.get(path)
+      const known = diskMetaRef.current.get(appPath)
       if (known && known.mtimeMs === info.mtimeMs && known.size === info.size) {
         return // 自身保存或已处理过的变更
       }
@@ -496,7 +517,7 @@ export default function CodeEditor({
         return
       }
       setExternalNotices((prev) => {
-        const current = prev.get(path)
+        const current = prev.get(appPath)
         if (
           current?.kind === 'modified' &&
           current.mtimeMs === meta.mtimeMs &&
@@ -505,7 +526,7 @@ export default function CodeEditor({
           return prev
         }
         const next = new Map(prev)
-        next.set(path, { kind: 'modified', ...meta })
+        next.set(appPath, { kind: 'modified', ...meta })
         return next
       })
     },
@@ -548,7 +569,7 @@ export default function CodeEditor({
   /** 流式保存：snapshot 分块读 + 主进程写流，所有文件共用这一条路径 */
   const saveModelBySnapshot = useCallback(
     async (model: monaco.editor.ITextModel): Promise<void> => {
-      const path = model.uri.fsPath
+      const path = appPathOf(model)
       const total = model.getValueLength()
       // snapshot 约 64 KB 一块，固定住保存时刻的内容；保存期间的编辑不影响本次写入
       const snapshot = model.createSnapshot()
@@ -599,7 +620,7 @@ export default function CodeEditor({
   /** 保存单个缓冲区到磁盘；保存期间产生的新改动仍保持未保存状态 */
   const saveModel = useCallback(
     async (model: monaco.editor.ITextModel): Promise<void> => {
-      const path = model.uri.fsPath
+      const path = appPathOf(model)
       // 加载中（尚无保存点）不能把半截内容写回磁盘
       if (!savedVersions.has(model)) {
         return
@@ -648,9 +669,9 @@ export default function CodeEditor({
     }
     try {
       await saveModel(model)
-      setFailure((prev) => (prev?.path === model.uri.fsPath ? null : prev))
+      setFailure((prev) => (prev?.path === appPathOf(model) ? null : prev))
     } catch (reason) {
-      setFailure({ path: model.uri.fsPath, message: `保存失败：${extractErrorMessage(reason)}` })
+      setFailure({ path: appPathOf(model), message: `保存失败：${extractErrorMessage(reason)}` })
     }
   }, [saveModel])
 
@@ -708,7 +729,7 @@ export default function CodeEditor({
             : selection.endLineNumber
         const range = new monaco.Range(startLine, 1, endLine, model.getLineMaxColumn(endLine))
         sendSelectionRef.current({
-          path: model.uri.fsPath,
+          path: appPathOf(model),
           kind: 'selection',
           startLine,
           endLine,
@@ -772,6 +793,8 @@ export default function CodeEditor({
         if (!savedVersions.has(cachedModel)) {
           savedVersions.set(cachedModel, cachedModel.getAlternativeVersionId())
         }
+        // 记住应用内路径：脏状态上报与页签查询必须用同一写法
+        modelAppPaths.set(cachedModel, file.path)
         syncDirty(cachedModel)
         onEncodingChange?.({
           path: file.path,
@@ -867,6 +890,8 @@ export default function CodeEditor({
         applyEditorFileMode(editor, model)
         editor.setModel(model)
         savedVersions.set(model, model.getAlternativeVersionId())
+        // 记住应用内路径：脏状态上报与页签查询必须用同一写法
+        modelAppPaths.set(model, file.path)
         // 记录磁盘基线：文件监听事件据此区分自身保存与外部修改
         diskMetaRef.current.set(file.path, { mtimeMs: info.mtimeMs, size: info.size })
         syncWatchedFiles()
@@ -983,7 +1008,7 @@ export default function CodeEditor({
       if (!model) {
         return
       }
-      const path = model.uri.fsPath
+      const path = appPathOf(model)
       const previous = modelEncodings.get(model) ?? 'utf-8'
       setLoading({ path, loaded: 0, total: 0 })
       try {
@@ -1050,7 +1075,8 @@ export default function CodeEditor({
           .filter(
             (model) =>
               model.uri.scheme === 'file' &&
-              isAtOrUnder(model.uri.fsPath, path) &&
+              // 用应用内路径比较：Windows 上 uri.fsPath 的盘符是小写，前缀匹配会失败
+              isAtOrUnder(appPathOf(model), path) &&
               savedVersions.get(model) !== model.getAlternativeVersionId()
           )
         for (const model of dirtyModels) {
@@ -1064,7 +1090,7 @@ export default function CodeEditor({
           if (model.uri.scheme !== 'file') {
             continue
           }
-          const modelPath = model.uri.fsPath
+          const modelPath = appPathOf(model)
           if (!isAtOrUnder(modelPath, path)) {
             continue
           }
@@ -1073,6 +1099,8 @@ export default function CodeEditor({
           }
           savedVersions.delete(model)
           reportedDirtyRef.current.delete(modelPath)
+          // 旧登记里可能还留着 uri.fsPath 的写法（未登记应用内路径的 model）
+          reportedDirtyRef.current.delete(model.uri.fsPath)
           diskMetaRef.current.delete(modelPath)
           dropped.push(modelPath)
           model.dispose()
