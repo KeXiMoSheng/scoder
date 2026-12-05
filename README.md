@@ -11,7 +11,7 @@ scoder（全称 **Super Coder**）是一款本地运行的 AI 编码桌面应用
 
 - 兼容 OpenAI `chat/completions` 协议，流式输出，可接入任意 OpenAI 兼容服务或本地模型
 - 思考过程：服务商把推理内容与正文分开返回时（DeepSeek 的 `reasoning_content`、部分网关的 `reasoning`），对话里出现一行「思考」，与工具调用行同高同款；点击整行展开完整推理，流式期间收起行跟随最新一行并显示流光。思考随会话日志保存，重开会话按原顺序回放；带工具的 DeepSeek 请求会把历史 `reasoning_content` 原样回传，其它服务商不发送该字段
-- 模型配置可增删改，支持从远程 `/models` 接口一键导入；可配置上下文窗口档位与思考深度（`reasoning_effort`）
+- 模型配置可增删改，支持从远程 `/models` 接口一键导入；导入时记录每个模型实际提供的上下文窗口档位（`context_windows`）、思考深度档位（`reasoning_efforts`）与消耗倍率（`credits`），选择器与设置页只列该模型的档位，倍率随摘要展示（如 `x0.69 1M · high`）。导入后当前档位默认取列表的第一个；没有 `context_windows` 时按默认档位 300k / 600k / 1M（取第一个 300k），没有 `reasoning_efforts` 时按默认档位 low / high / max（取第一个 low）；两组档位都可以在设置页编辑，英文逗号分隔
 - 内置工具调用：`read` / `read_image` / `list` / `glob` / `grep` / `bash` / `write` / `edit` / `ask_user_question` / `todo_write` / `memory_write` / `memory_search` / `memory_forget` / `browser_open` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_screenshot` / `browser_close`
 - 主动询问：模型不清楚需求、需要在几个方案里取舍，或即将做不可逆的改动时，调用 `ask_user_question` 提出带选项的问题（支持多问题、多选与自由输入）；多个问题用分页逐题切换，不把整组问题平铺出来，等待回答、已停止和已回答之后都可以翻页回看，本轮暂停并等待用户回答后再继续；问题与回答随工具卡片进入会话日志，重开会话时按原样回放
 
@@ -219,6 +219,9 @@ uv run ruff check .
 ### 模型配置
 
 - 服务地址填写 OpenAI 兼容的 base URL（如 `https://api.deepseek.com/v1`），实际请求发往 `<baseURL>/chat/completions`
+- 一键导入会读取每个模型的 `context_windows`、`reasoning_efforts` 与 `credits`：模型选择器、调用设置浮层和设置页编辑表单只列该模型实际提供的档位，卡片与选择器摘要显示消耗倍率。`context_windows` 为空时按默认档位 300k / 600k / 1M 展示并默认选中第一个 300k；`reasoning_efforts` 为空时按默认档位 low / high / max 展示并默认选中第一个 low
+- 「设置 → 模型」的编辑表单可以手动修改两组档位：上下文窗口档位支持英文逗号分隔与 k / M 单位（如 `300k,600k,1M`），思考深度档位用英文逗号分隔（如 `low,high,max`）。手动修改与一键导入以最后一次操作为准；一键导入会把当前档位重置为导入后列表的第一个，手动修改后再导入会以导入结果为准
+- 模型列表默认每页 9 个，分页栏可切换每页 3 / 6 / 9 个（选择保存在本地）；列表下方固定显示分页导航（只有一页时显示第 1 / 1 页，上一页/下一页禁用）；搜索时只统计匹配的模型，并把页码归到第一页
 - 上下文窗口仅用于本地用量统计，不会放进请求体；思考深度会作为 `reasoning_effort` 发送
 - API Key 以明文保存在本地 SQLite 中，渲染进程仅在设置页编辑时使用；请勿把 `scoder.db` 分享给他人
 

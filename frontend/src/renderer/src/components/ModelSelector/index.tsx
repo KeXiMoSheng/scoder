@@ -13,9 +13,10 @@ import type { ModelSelectorProps } from './types'
 /** 模型列表的高度上限：模型再多也只在列表内滚动，不占满屏幕 */
 const LIST_MAX_HEIGHT = 'min(20rem,var(--radix-popover-content-available-height))'
 
-/** 模型行右侧摘要：窗口 · 思考深度 */
+/** 模型行右侧摘要：消耗倍率 窗口 · 思考深度（倍率由一键导入提供，缺失时只显示后两项） */
 function callSummary(model: ModelConfig): string {
-  return `${formatContextWindow(model.contextWindow)} · ${model.reasoningEffort}`
+  const usage = `${formatContextWindow(model.contextWindow)} · ${model.reasoningEffort}`
+  return model.credits ? `${model.credits} ${usage}` : usage
 }
 
 /**

@@ -2,13 +2,15 @@ import { useCallback, useState } from 'react'
 import { ArrowLeft, Eye, EyeOff } from 'lucide-react'
 import { formatContextWindow } from '@shared/ai/context'
 import {
-  DEFAULT_MODEL_CONTEXT_WINDOW,
-  DEFAULT_MODEL_REASONING_EFFORT,
-  MODEL_CONTEXT_WINDOW_OPTIONS,
-  MODEL_REASONING_EFFORT_OPTIONS,
-  type ModelContextWindow,
-  type ModelReasoningEffort
-} from '@shared/model-config/types'
+  contextWindowOptions,
+  formatContextWindowList,
+  formatReasoningEffortList,
+  parseContextWindowList,
+  parseReasoningEffortList,
+  pickContextWindow,
+  pickReasoningEffort,
+  reasoningEffortOptions
+} from '@shared/model-config/options'
 import { extractErrorMessage } from '../../lib/errorMessage'
 import { Button } from '../ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card'
@@ -25,19 +27,35 @@ export default function ModelConfigForm({
   onSubmit,
   onCancel
 }: ModelConfigFormProps): React.JSX.Element {
+  // 编辑时用该模型已保存的档位；手工新建时回退到通用档位
+  const initialContextOptions = contextWindowOptions(initial)
+  const initialEffortOptions = reasoningEffortOptions(initial)
   const [form, setForm] = useState<ModelConfigInput>(() => ({
     providerName: initial?.providerName ?? '',
     baseUrl: initial?.baseUrl ?? '',
     displayName: initial?.displayName ?? '',
     modelName: initial?.modelName ?? '',
     apiKey: initial?.apiKey ?? '',
-    contextWindow: initial?.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW,
-    reasoningEffort: initial?.reasoningEffort ?? DEFAULT_MODEL_REASONING_EFFORT
+    contextWindow: initial?.contextWindow ?? pickContextWindow(initialContextOptions),
+    reasoningEffort: initial?.reasoningEffort ?? pickReasoningEffort(initialEffortOptions)
   }))
+  // 两组档位输入框：英文逗号分隔，保存时写回 model_configs
+  const [contextWindowsText, setContextWindowsText] = useState(() =>
+    formatContextWindowList(initialContextOptions)
+  )
+  const [reasoningEffortsText, setReasoningEffortsText] = useState(() =>
+    formatReasoningEffortList(initialEffortOptions)
+  )
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // API Key 默认掩码显示，点小眼睛临时切换为明文
   const [apiKeyVisible, setApiKeyVisible] = useState(false)
+
+  // 输入框实时解析：合法时立即刷新下拉，非法时先保留上一次可用档位
+  const contextOptions = parseContextWindowList(contextWindowsText) ?? initialContextOptions
+  const effortOptions = parseReasoningEffortList(reasoningEffortsText) ?? initialEffortOptions
+  const contextWindowValue = pickContextWindow(contextOptions, form.contextWindow)
+  const reasoningEffortValue = pickReasoningEffort(effortOptions, form.reasoningEffort)
 
   const updateField = useCallback(
     (field: 'providerName' | 'baseUrl' | 'displayName' | 'modelName' | 'apiKey') =>
@@ -48,14 +66,40 @@ export default function ModelConfigForm({
     []
   )
 
-  // 两个下拉的值都来自固定档位，直接按选项类型收窄
+  // 两个下拉的值都来自模型档位，数字窗口转成 number，思考深度保持字符串
   const updateContextWindow = useCallback((value: string): void => {
-    setForm((prev) => ({ ...prev, contextWindow: Number(value) as ModelContextWindow }))
+    setError(null)
+    setForm((prev) => ({ ...prev, contextWindow: Number(value) }))
   }, [])
 
   const updateReasoningEffort = useCallback((value: string): void => {
-    setForm((prev) => ({ ...prev, reasoningEffort: value as ModelReasoningEffort }))
+    setError(null)
+    setForm((prev) => ({ ...prev, reasoningEffort: value }))
   }, [])
+
+  const updateContextWindowsText = (value: string): void => {
+    setContextWindowsText(value)
+    setError(null)
+    const options = parseContextWindowList(value)
+    if (options) {
+      setForm((prev) => ({
+        ...prev,
+        contextWindow: pickContextWindow(options, prev.contextWindow)
+      }))
+    }
+  }
+
+  const updateReasoningEffortsText = (value: string): void => {
+    setReasoningEffortsText(value)
+    setError(null)
+    const options = parseReasoningEffortList(value)
+    if (options) {
+      setForm((prev) => ({
+        ...prev,
+        reasoningEffort: pickReasoningEffort(options, prev.reasoningEffort)
+      }))
+    }
+  }
 
   const handleSubmit = useCallback(
     async (event: FormEvent<HTMLFormElement>): Promise<void> => {
@@ -63,17 +107,33 @@ export default function ModelConfigForm({
       if (saving) {
         return
       }
+      const contextWindows = parseContextWindowList(contextWindowsText)
+      if (!contextWindows) {
+        setError('上下文窗口档位格式无效：请用英文逗号分隔，例如 300k,600k,1M')
+        return
+      }
+      const reasoningEfforts = parseReasoningEffortList(reasoningEffortsText)
+      if (!reasoningEfforts) {
+        setError('思考深度档位格式无效：请用英文逗号分隔，例如 low,high,max')
+        return
+      }
       setSaving(true)
       setError(null)
       try {
-        await onSubmit(form)
+        await onSubmit({
+          ...form,
+          contextWindow: pickContextWindow(contextWindows, form.contextWindow),
+          reasoningEffort: pickReasoningEffort(reasoningEfforts, form.reasoningEffort),
+          contextWindows,
+          reasoningEfforts
+        })
       } catch (reason) {
         setError(extractErrorMessage(reason))
       } finally {
         setSaving(false)
       }
     },
-    [form, onSubmit, saving]
+    [contextWindowsText, form, onSubmit, reasoningEffortsText, saving]
   )
 
   return (
@@ -86,7 +146,7 @@ export default function ModelConfigForm({
         <CardHeader>
           <CardTitle className="text-sm">{initial ? '编辑模型' : '添加模型'}</CardTitle>
           <CardDescription className="text-[12px]">
-            配置供应商与连接信息，保存后写入本地数据库，仅保存在本机。
+            配置供应商、连接信息与模型档位，保存后写入本地数据库，仅保存在本机。
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -171,16 +231,26 @@ export default function ModelConfigForm({
                 </FieldDescription>
               </Field>
               <Field>
+                <FieldLabel htmlFor="model-context-windows">上下文窗口档位</FieldLabel>
+                <Input
+                  id="model-context-windows"
+                  value={contextWindowsText}
+                  onChange={(event) => updateContextWindowsText(event.target.value)}
+                  placeholder="300k,600k,1M"
+                  autoComplete="off"
+                />
+                <FieldDescription>
+                  英文逗号分隔，支持 k / M 单位；保存后模型选择器只列这些档位。
+                </FieldDescription>
+              </Field>
+              <Field>
                 <FieldLabel htmlFor="model-context-window">上下文窗口大小</FieldLabel>
-                <Select
-                  value={String(form.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW)}
-                  onValueChange={updateContextWindow}
-                >
+                <Select value={String(contextWindowValue)} onValueChange={updateContextWindow}>
                   <SelectTrigger id="model-context-window" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {MODEL_CONTEXT_WINDOW_OPTIONS.map((option) => (
+                    {contextOptions.map((option) => (
                       <SelectItem key={option} value={String(option)}>
                         {formatContextWindow(option)}
                       </SelectItem>
@@ -192,16 +262,26 @@ export default function ModelConfigForm({
                 </FieldDescription>
               </Field>
               <Field>
+                <FieldLabel htmlFor="model-reasoning-efforts">思考深度档位</FieldLabel>
+                <Input
+                  id="model-reasoning-efforts"
+                  value={reasoningEffortsText}
+                  onChange={(event) => updateReasoningEffortsText(event.target.value)}
+                  placeholder="low,high,max"
+                  autoComplete="off"
+                />
+                <FieldDescription>
+                  英文逗号分隔；保存后模型选择器只列这些思考深度。
+                </FieldDescription>
+              </Field>
+              <Field>
                 <FieldLabel htmlFor="model-reasoning-effort">思考深度</FieldLabel>
-                <Select
-                  value={form.reasoningEffort ?? DEFAULT_MODEL_REASONING_EFFORT}
-                  onValueChange={updateReasoningEffort}
-                >
+                <Select value={reasoningEffortValue} onValueChange={updateReasoningEffort}>
                   <SelectTrigger id="model-reasoning-effort" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {MODEL_REASONING_EFFORT_OPTIONS.map((option) => (
+                    {effortOptions.map((option) => (
                       <SelectItem key={option} value={option}>
                         {option}
                       </SelectItem>
