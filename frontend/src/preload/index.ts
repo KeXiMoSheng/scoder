@@ -141,6 +141,8 @@ const api: ScoderAPI = {
     ipcRenderer.invoke(FILES_CHANNELS.createEntry, dirPath, name, isDirectory),
   moveEntry: (sourcePath: string, targetPath: string) =>
     ipcRenderer.invoke(FILES_CHANNELS.moveEntry, sourcePath, targetPath),
+  confirmMoveEntry: (sourcePath: string, targetPath: string) =>
+    ipcRenderer.invoke(FILES_CHANNELS.confirmMoveEntry, sourcePath, targetPath),
   deleteEntry: (targetPath: string) => ipcRenderer.invoke(FILES_CHANNELS.deleteEntry, targetPath),
   revealEntry: (targetPath: string) => ipcRenderer.invoke(FILES_CHANNELS.revealEntry, targetPath),
   searchFiles: (rootPath: string, query: string, limit?: number, options?: SearchOptions) =>

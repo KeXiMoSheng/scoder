@@ -240,6 +240,33 @@ function registerFileSystemHandlers(): void {
     }
   )
 
+  // 拖拽移动前先弹系统确认框；用户取消时返回 false，树上的拖拽结果随之回退
+  ipcMain.handle(
+    FILES_CHANNELS.confirmMoveEntry,
+    async (event, sourcePath: string, targetPath: string): Promise<boolean> => {
+      if (typeof sourcePath !== 'string' || typeof targetPath !== 'string') {
+        throw new Error('路径无效')
+      }
+      const isDirectory = (await fs.lstat(sourcePath)).isDirectory()
+      const options: MessageBoxOptions = {
+        type: 'warning',
+        buttons: ['取消', '移动'],
+        defaultId: 0,
+        cancelId: 0,
+        title: '移动确认',
+        message: `确定要移动${isDirectory ? '目录' : '文件'}「${basename(sourcePath)}」吗？`,
+        detail: isDirectory
+          ? `该目录及其全部内容将移动到：\n${targetPath}`
+          : `目标位置：\n${targetPath}`
+      }
+      const window = BrowserWindow.fromWebContents(event.sender)
+      const result = window
+        ? await dialog.showMessageBox(window, options)
+        : await dialog.showMessageBox(options)
+      return result.response === 1
+    }
+  )
+
   // 重命名与拖拽移动共用：把 sourcePath 移动到 targetPath（含改名）
   ipcMain.handle(
     FILES_CHANNELS.moveEntry,

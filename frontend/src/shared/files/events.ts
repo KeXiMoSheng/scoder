@@ -18,6 +18,8 @@ export const FILES_CHANNELS = {
   statFile: 'fs:statFile',
   createEntry: 'fs:createEntry',
   moveEntry: 'fs:moveEntry',
+  /** 拖拽移动前的系统确认框：主进程弹出，用户确认后才真正移动 */
+  confirmMoveEntry: 'fs:confirmMoveEntry',
   deleteEntry: 'fs:deleteEntry',
   revealEntry: 'fs:revealEntry',
   searchFiles: 'fs:searchFiles',

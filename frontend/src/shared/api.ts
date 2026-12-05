@@ -80,6 +80,8 @@ export interface ScoderAPI {
   createEntry: (dirPath: string, name: string, isDirectory: boolean) => Promise<FileEntry>
   /** 重命名/拖拽移动文件或目录到目标绝对路径；目标已存在时报错 */
   moveEntry: (sourcePath: string, targetPath: string) => Promise<void>
+  /** 拖拽移动前弹出系统确认框：用户确认移动返回 true，取消返回 false */
+  confirmMoveEntry: (sourcePath: string, targetPath: string) => Promise<boolean>
   /** 删除文件或目录（目录递归删除）；弹出确认框，用户取消时返回 false */
   deleteEntry: (targetPath: string) => Promise<boolean>
   /** 在系统文件资源管理器中打开所在目录并选中该条目；路径不存在时报错 */

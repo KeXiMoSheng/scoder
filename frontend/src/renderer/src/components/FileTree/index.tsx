@@ -706,7 +706,7 @@ export default function FileTree({
     [pendingCreate, refreshDirectory, loadChildren, onSelectFile]
   )
 
-  /** 拖拽移动：react-arborist 已拦截拖入自身子树的情况，过滤模式（搜索）下拖拽被禁用 */
+  /** 拖拽移动：先经系统确认框确认，确认后才落盘；react-arborist 已拦截拖入自身子树，搜索模式下拖拽被禁用 */
   const handleMove = useCallback(
     async ({ dragIds, parentId }: MoveArgs<FileNode>): Promise<void> => {
       const targetDir = parentId ?? rootPath
@@ -719,6 +719,11 @@ export default function FileTree({
           continue // 位置未变（如同层排序：本实现按名称排序，不支持手动排序）
         }
         try {
+          // 系统确认框由主进程弹出：取消时不落盘，树数据未变，界面自然回到原位
+          const confirmed = await window.api.confirmMoveEntry(dragId, targetPath)
+          if (!confirmed) {
+            return
+          }
           await onBeforeEntryMove(dragId)
           await window.api.moveEntry(dragId, targetPath)
           await refreshDirectory(dirname(dragId))
