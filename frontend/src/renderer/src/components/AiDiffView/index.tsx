@@ -149,6 +149,9 @@ const REVIEW_BAR_BUTTON_CLASS =
  *
  * 同一文件一轮里被改多次时，diff 基线是第一次改动前的内容，
  * 因此这里看到的是本轮全部 hunk，而不是最后一次编辑的片段。
+ *
+ * 渲染位置：作为整块遮罩盖在该文件自己的编辑器页签上（不额外建页签），
+ * 采纳/拒绝等操作条浮在内容上方；关闭遮罩即回到文件本身的编辑。
  */
 export default function AiDiffView({
   sessionId,

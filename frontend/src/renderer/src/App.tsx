@@ -65,8 +65,8 @@ const EDITOR_MIN_HEIGHT = 120
 /** 没有 Git 状态时的共享空表：保持引用稳定，避免页签无谓重渲染 */
 const EMPTY_GIT_STATUSES: ReadonlyMap<string, GitFileStatus> = new Map()
 
-/** 正在查看的 AI 改动：会话 + 轮次 + 文件（相对工作区根） */
-interface DiffViewTarget {
+/** 正在审查的 AI 改动：会话 + 轮次 + 文件（相对工作区根） */
+interface ReviewTarget {
   sessionId: string
   turn: number
   path: string
@@ -84,17 +84,8 @@ function App(): React.JSX.Element {
   // 最近打开的项目（MRU，最多 5 个），供「文件」菜单展示
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>([])
   // 多标签文件状态（打开/激活/关闭/路径同步）
-  const {
-    files,
-    activePath,
-    activeFile,
-    open,
-    activate,
-    close,
-    remap,
-    closeUnder,
-    restore
-  } = useOpenedFiles()
+  const { files, activePath, activeFile, open, activate, close, remap, closeUnder, restore } =
+    useOpenedFiles()
   // 浏览器页签：状态由主进程推送（页面本体是挂主窗口的 WebContentsView），
   // AI 工具与标题栏「打开浏览器」都走同一条页签事件
   const [browserTabs, setBrowserTabs] = useState<BrowserTabState[]>([])
@@ -124,8 +115,9 @@ function App(): React.JSX.Element {
   const [revealRequest, setRevealRequest] = useState<{ path: string; nonce: number } | null>(null)
   // Markdown 正文路径跳转：打开文件后定位到目标行（nonce 保证同一路径同一行重复点击也能生效）
   const [editorRevealRequest, setEditorRevealRequest] = useState<EditorRevealRequest | null>(null)
-  // 正在查看的 AI 改动 diff：覆盖在编辑器区上方，关闭后回到普通编辑
-  const [diffView, setDiffView] = useState<DiffViewTarget | null>(null)
+  // 正在审查的 AI 改动：diff 以遮罩形式盖在该文件自己的编辑器页签上，
+  // 不额外建页签；关闭遮罩或切换页签即回到文件本身的编辑状态
+  const [review, setReview] = useState<ReviewTarget | null>(null)
   // 审查进度变更信号：diff 视图采纳/拒绝后递增，底部变更文件面板据此重新读取状态
   const [reviewsVersion, setReviewsVersion] = useState(0)
   // 等待随下一条消息发送给 AI 的上下文（路径 + 类型，选中行含内容）：面板收起再打开时保持
@@ -143,6 +135,8 @@ function App(): React.JSX.Element {
       : EMPTY_GIT_STATUSES
   // 当前激活文件如果是二进制类型（图片/音视频等）则走预览页签而不是文本编辑器
   const previewKind = activeFile !== null ? previewKindOf(activeFile.name) : null
+  // diff 遮罩只在它所属的文件页签处于激活状态时展示：页签被关掉或切走就不显示
+  const activeReview = review !== null && activePath === review.absolutePath ? review : null
   // 浏览器页签激活时接管编辑器内容区；状态与页签列表不一致（关闭竞态）时视为未激活
   const activeBrowserTab =
     activeBrowserSession === null
@@ -246,6 +240,10 @@ function App(): React.JSX.Element {
         for (const path of closePaths) {
           close(path)
         }
+        // 遮罩绑定的文件被关掉后一并收起；取消关闭时不会走到这里
+        setReview((current) =>
+          current !== null && closePaths.includes(current.absolutePath) ? null : current
+        )
         if (options?.closeBrowser) {
           closeAllBrowserTabs()
         }
@@ -260,9 +258,7 @@ function App(): React.JSX.Element {
         try {
           choice = await window.api.confirmDirtyClose({
             // 项目内文件展示相对路径，项目外的文件原样给出绝对路径
-            files: dirtyFiles.map((file) =>
-              relativePathNative(file.path, projectPath ?? file.path)
-            )
+            files: dirtyFiles.map((file) => relativePathNative(file.path, projectPath ?? file.path))
           })
         } catch (reason) {
           void window.api.showCloseFailure(
@@ -352,7 +348,6 @@ function App(): React.JSX.Element {
     },
     [files, requestClose]
   )
-
   /** 关闭一个浏览器页签（同时销毁页面与登录状态） */
   const closeBrowserTab = useCallback((sessionId: string): void => {
     setBrowserTabs((prev) => prev.filter((tab) => tab.sessionId !== sessionId))
@@ -360,10 +355,10 @@ function App(): React.JSX.Element {
     void window.api.browser.close(sessionId).catch(() => undefined)
   }, [])
 
-  /** 激活浏览器页签：收起改动视图，让原生页面回到编辑器内容区 */
+  /** 激活浏览器页签：收起 diff 遮罩，让原生页面回到编辑器内容区 */
   const activateBrowserTab = useCallback((sessionId: string): void => {
     setActiveBrowserSession(sessionId)
-    setDiffView(null)
+    setReview(null)
   }, [])
 
   // 浏览器页签事件：AI 每打开一个页面就新增（或更新）页签并激活；
@@ -387,7 +382,7 @@ function App(): React.JSX.Element {
       })
       if (event.type === 'open') {
         setActiveBrowserSession(tab.sessionId)
-        setDiffView(null)
+        setReview(null)
       }
     })
   }, [])
@@ -425,8 +420,8 @@ function App(): React.JSX.Element {
             setDirtyPaths(new Set())
             // 附件属于上一个项目，切换项目后不再继续待发送
             setAiAttachments([])
-            // AI 改动视图绑定上一个项目，切换后收起
-            setDiffView(null)
+            // diff 遮罩绑定上一个项目的会话与路径，切换后收起
+            setReview(null)
             // 打开新目录时确保文件树可见（之前可能被拖拽收起）
             setSidebarVisible(true)
             // 手动打开视为全新开始：立即标记已装载，随后的空标签列表会清掉该项目旧快照，
@@ -464,7 +459,7 @@ function App(): React.JSX.Element {
           setSearchPalette(null)
           setDirtyPaths(new Set())
           setAiAttachments([])
-          setDiffView(null)
+          setReview(null)
         }
       }
     )
@@ -528,6 +523,32 @@ function App(): React.JSX.Element {
   )
 
   /**
+   * 打开一份 AI 改动审查：先把文件本身打开成普通页签（已打开则只激活），
+   * 再把 diff 作为整块遮罩盖在这个页签的编辑器上，不额外建页签。
+   */
+  const openReview = useCallback(
+    (target: ReviewTarget): void => {
+      // 原生浏览器页面会盖在 DOM 之上：先让出内容区
+      setActiveBrowserSession(null)
+      open({ path: target.absolutePath, name: basename(target.absolutePath) })
+      setReview(target)
+    },
+    [open]
+  )
+
+  /** 关闭 diff 遮罩：编辑器回到该文件本身的编辑状态 */
+  const closeReview = useCallback((): void => {
+    setReview(null)
+  }, [])
+
+  /** 文件被删除或移动后遮罩绑定的基线路径已失效：直接收掉 */
+  const dropReviewUnder = useCallback((path: string): void => {
+    setReview((current) =>
+      current !== null && isAtOrUnder(current.absolutePath, path) ? null : current
+    )
+  }, [])
+
+  /**
    * 打开文件页签的统一入口：文件树、AI 附件与 Markdown 正文路径共用。
    * 附件历史里是相对工作区根的路径，这里统一补全为绝对路径；已打开时只激活。
    * line 存在时通知编辑器在打开完成后定位到该行；endLine 存在时选中行范围。
@@ -538,8 +559,8 @@ function App(): React.JSX.Element {
       if (absolute === null) {
         return
       }
-      // 打开普通文件时收起 AI 改动视图与浏览器页签，避免原生页面盖住刚打开的文件
-      setDiffView(null)
+      // 打开普通文件时收起 diff 遮罩与浏览器页面，回到正常编辑
+      setReview(null)
       setActiveBrowserSession(null)
       open({ path: absolute, name: basename(absolute) })
       if (line !== undefined) {
@@ -565,15 +586,16 @@ function App(): React.JSX.Element {
       if (absolute === null || sessionId === null) {
         return
       }
-      setDiffView({ sessionId, turn, path, absolutePath: absolute })
+      openReview({ sessionId, turn, path, absolutePath: absolute })
     },
-    [aiSessions.activeId, resolveWorkspacePath]
+    [aiSessions.activeId, openReview, resolveWorkspacePath]
   )
 
-  /** 点击编辑器标签：先收起 AI 改动视图与浏览器页面，再激活目标文件 */
+  /** 点击编辑器标签：切换到别的文件时收起 diff 遮罩，再激活目标文件 */
   const handleActivateTab = useCallback(
     (path: string): void => {
-      setDiffView(null)
+      // 点回遮罩下面那个文件页签不算切换，遮罩保留
+      setReview((current) => (current !== null && current.absolutePath === path ? current : null))
       setActiveBrowserSession(null)
       activate(path)
     },
@@ -676,6 +698,8 @@ function App(): React.JSX.Element {
     (oldPath: string, newPath: string): void => {
       editorRef.current?.dropCachedUnder(oldPath)
       remap(oldPath, newPath)
+      // 改动基线按旧路径取回：移动后收掉遮罩，避免留在「基线不可用」的状态
+      dropReviewUnder(oldPath)
       setAiAttachments((prev) => {
         let changed = false
         const next = prev.map((attachment) => {
@@ -692,7 +716,7 @@ function App(): React.JSX.Element {
         return changed ? next : prev
       })
     },
-    [remap]
+    [dropReviewUnder, remap]
   )
 
   /** 条目删除后：丢弃编辑器模型缓存，关闭其子树下所有标签，清除其子树下的脏标记与待发送附件 */
@@ -700,9 +724,8 @@ function App(): React.JSX.Element {
     (path: string): void => {
       editorRef.current?.dropCachedUnder(path)
       closeUnder(path)
-      setDiffView((current) =>
-        current !== null && isAtOrUnder(current.absolutePath, path) ? null : current
-      )
+      // 遮罩绑定的基线路径已失效：一并收掉
+      dropReviewUnder(path)
       setAiAttachments((prev) =>
         prev.some((attachment) => isAtOrUnder(attachment.path, path))
           ? prev.filter((attachment) => !isAtOrUnder(attachment.path, path))
@@ -721,7 +744,7 @@ function App(): React.JSX.Element {
         return removed ? next : prev
       })
     },
-    [closeUnder]
+    [closeUnder, dropReviewUnder]
   )
 
   /** 底部状态栏切换编码：编辑器按新编码重新读盘，后续保存按同一编码写回 */
@@ -735,6 +758,7 @@ function App(): React.JSX.Element {
       setSidebarVisible(true)
       // 文件树的选中态受控于当前激活文件：先激活对应标签，展开定位时目标行才会高亮选中
       setActiveBrowserSession(null)
+      setReview(null)
       activate(path)
       setRevealRequest((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }))
     },
@@ -1097,20 +1121,22 @@ function App(): React.JSX.Element {
                   <BrowserPanel
                     key={activeBrowserTab.sessionId}
                     tab={activeBrowserTab}
-                    visible={!settingsOpen && searchPalette === null && diffView === null}
+                    visible={!settingsOpen && searchPalette === null && activeReview === null}
                   />
                 ) : null}
-                {diffView !== null ? (
+                {/* diff 遮罩：盖在当前文件页签的编辑器上，不额外建页签；
+                    采纳/拒绝条浮在遮罩内容上方，关闭后回到文件本身的编辑状态 */}
+                {activeReview !== null ? (
                   <div className="absolute inset-0 z-30 flex min-h-0 min-w-0 bg-base">
                     <AiDiffView
-                      key={`${diffView.sessionId}:${diffView.turn}:${diffView.path}`}
-                      sessionId={diffView.sessionId}
-                      turn={diffView.turn}
-                      path={diffView.path}
-                      absolutePath={diffView.absolutePath}
+                      key={`${activeReview.sessionId}:${activeReview.turn}:${activeReview.path}`}
+                      sessionId={activeReview.sessionId}
+                      turn={activeReview.turn}
+                      path={activeReview.path}
+                      absolutePath={activeReview.absolutePath}
                       cwd={projectPath}
-                      dirty={dirtyPaths.has(diffView.absolutePath)}
-                      onClose={() => setDiffView(null)}
+                      dirty={dirtyPaths.has(activeReview.absolutePath)}
+                      onClose={closeReview}
                       onOpenFile={openFileByPath}
                       onReviewChange={() => setReviewsVersion((version) => version + 1)}
                     />
@@ -1156,10 +1182,10 @@ function App(): React.JSX.Element {
             />
           ) : null}
         </div>
-        {/* 设置页必须盖住工作区里的浮层（diff 遮罩 z-30、采纳/拒绝条 z-20、
-            会话历史下拉 z-40）：工作区虽然加了 invisible，但 Monaco 的行内 diff
-            会给它的编辑器内联写上 visibility: visible（另一侧靠它隐藏），这层
-            显式值会盖过父级继承的 visibility: hidden，diff 就会画到设置页上面 */}
+        {/* 系统配置页是覆盖整个工作区的替代视图：层级要高于工作区里的浮层
+            （AI 会话历史下拉也是 z-40，但设置页在 DOM 中更靠后）；
+            工作区的 invisible 挡不住 Monaco：行内 diff 会给它的编辑器内联写上
+            visibility: visible，那层显式值会盖过父级继承的 visibility: hidden */}
         {settingsOpen ? (
           <div className="absolute inset-0 z-40 flex bg-base">
             <SettingsPage

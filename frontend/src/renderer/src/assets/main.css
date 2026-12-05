@@ -529,16 +529,10 @@ body.is-resizing-row * {
   border-color: transparent;
 }
 
-.ai-diff-surface .monaco-editor .inline-deleted-margin-view-zone,
-.ai-diff-surface .monaco-editor .gutter-delete {
-  background-color: rgba(248, 81, 73, 0.1);
-}
-
-.ai-diff-surface .monaco-editor .gutter-insert {
-  background-color: rgba(46, 160, 67, 0.12);
-}
-
-/* 当前正在审查的 hunk：在 Git 红绿之外加一条左侧强调线 */
-.ai-diff-surface .ai-diff-active-hunk {
-  box-shadow: inset 2px 0 0 var(--link);
+/* 行号槽与删除行边距不跟着染色：红绿只留在代码行内容上，
+   行号一侧保持编辑器底色，避免出现色块条纹 */
+.ai-diff-surface .monaco-editor .gutter-insert,
+.ai-diff-surface .monaco-editor .gutter-delete,
+.ai-diff-surface .monaco-editor .inline-deleted-margin-view-zone {
+  background-color: transparent;
 }
