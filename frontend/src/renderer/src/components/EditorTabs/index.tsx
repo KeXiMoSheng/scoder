@@ -84,13 +84,6 @@ export default function EditorTabs({
   const activeTabKey =
     activeBrowserSession !== null ? browserTabKey(activeBrowserSession) : activePath
 
-  /** 关闭全部浏览器页签：文件页签的“关闭其它/关闭右侧/关闭全部”也把它们算进来 */
-  const closeBrowserTabs = (): void => {
-    for (const tab of browserTabs) {
-      onCloseBrowser(tab.sessionId)
-    }
-  }
-
   /** 重算被挤出的标签：容器尺寸、滚动位置或标签集合变化后调用（内容不变时不触发重渲染） */
   const refreshHidden = useCallback((): void => {
     const strip = stripRef.current
@@ -187,20 +180,15 @@ export default function EditorTabs({
         label: '关闭其它',
         disabled: files.length <= 1 && browserTabs.length === 0,
         disabledReason: '没有其它已打开的页签',
-        onSelect: () => {
-          onCloseOthers(path)
-          closeBrowserTabs()
-        }
+        // 浏览器页签由外层在确认关闭后一并收掉：这里提前关会让「取消」也生效
+        onSelect: () => onCloseOthers(path)
       },
       {
         id: 'close-right',
         label: '关闭右侧',
         disabled: index === files.length - 1 && browserTabs.length === 0,
         disabledReason: '右侧没有已打开的页签',
-        onSelect: () => {
-          onCloseToRight(path)
-          closeBrowserTabs()
-        }
+        onSelect: () => onCloseToRight(path)
       },
       { id: 'close-all', label: '关闭全部', onSelect: onCloseAll }
     ]

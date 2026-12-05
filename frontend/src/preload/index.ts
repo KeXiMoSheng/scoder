@@ -41,7 +41,7 @@ import { THEME_CHANNELS } from '../shared/theme/events'
 import type { ThemeImportResult } from '../shared/theme/types'
 import { WINDOW_CHANNELS } from '../shared/window/events'
 import { WORKSPACE_CHANNELS } from '../shared/workspace/events'
-import type { EditorTabsSnapshot } from '../shared/workspace/types'
+import type { DirtyCloseRequest, EditorTabsSnapshot } from '../shared/workspace/types'
 
 // AI 通道：只做转发，不在渲染进程做任何权限判断（审批与工作区边界都在主进程）
 const ai: AiAPI = {
@@ -297,6 +297,11 @@ const api: ScoderAPI = {
   saveOpenTabs: (path: string, snapshot: EditorTabsSnapshot) =>
     ipcRenderer.invoke(WORKSPACE_CHANNELS.saveOpenTabs, path, snapshot),
   getOpenTabs: (path: string) => ipcRenderer.invoke(WORKSPACE_CHANNELS.getOpenTabs, path),
+  // 关闭有未保存修改的页签：确认框在主进程弹出（系统原生），渲染进程只拿用户选择
+  confirmDirtyClose: (request: DirtyCloseRequest) =>
+    ipcRenderer.invoke(WORKSPACE_CHANNELS.confirmDirtyClose, request),
+  showCloseFailure: (message: string) =>
+    ipcRenderer.invoke(WORKSPACE_CHANNELS.showCloseFailure, message),
   ai,
   browser
 }

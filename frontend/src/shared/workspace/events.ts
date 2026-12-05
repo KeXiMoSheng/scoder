@@ -14,5 +14,9 @@ export const WORKSPACE_CHANNELS = {
   /** 保存某项目当前未关闭的编辑器页签快照（防抖写入，供重启恢复） */
   saveOpenTabs: 'workspace:saveOpenTabs',
   /** 读取某项目上次未手动关闭的编辑器页签快照（无记录时返回 null） */
-  getOpenTabs: 'workspace:getOpenTabs'
+  getOpenTabs: 'workspace:getOpenTabs',
+  /** 关闭有未保存修改的页签前弹系统确认框（返回保存 / 不保存 / 取消） */
+  confirmDirtyClose: 'workspace:confirmDirtyClose',
+  /** 关闭流程失败（保存失败 / 弹不出确认框）时弹系统提示框 */
+  showCloseFailure: 'workspace:showCloseFailure'
 } as const

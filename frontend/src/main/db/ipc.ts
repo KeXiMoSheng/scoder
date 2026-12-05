@@ -13,7 +13,12 @@ import {
   type TerminalSettings
 } from '../../shared/terminal/settings'
 import { WORKSPACE_CHANNELS } from '../../shared/workspace/events'
-import type { EditorTabsSnapshot, RecentProject } from '../../shared/workspace/types'
+import type {
+  DirtyCloseChoice,
+  DirtyCloseRequest,
+  EditorTabsSnapshot,
+  RecentProject
+} from '../../shared/workspace/types'
 import { detectGitPath, nudgeGitStatusMonitors, probeGitVersion } from '../git'
 import { detectPowerShell7Path, probePowerShellVersion } from '../powershell'
 import { notifyLoadedTreeDirs } from '../files/watch'
@@ -207,6 +212,70 @@ function registerWorkspaceHandlers(): void {
       return null
     }
   })
+
+  // 关闭有未保存修改的页签：系统确认框，用户选保存/不保存/取消后才由渲染进程真正关闭
+  ipcMain.handle(
+    WORKSPACE_CHANNELS.confirmDirtyClose,
+    async (event, request: DirtyCloseRequest): Promise<DirtyCloseChoice> => {
+      const files = (Array.isArray(request?.files) ? request.files : []).filter(
+        (file) => typeof file === 'string' && file !== ''
+      )
+      const options: MessageBoxOptions = {
+        type: 'warning',
+        // noLink：Windows 下保持普通按钮（默认会挑出「取消」等常见按钮改成命令链接样式）
+        noLink: true,
+        buttons: ['不保存', '取消', '保存'],
+        // 默认按钮与 Esc 都落在「取消」：误按回车/关窗都不会丢改动
+        defaultId: 1,
+        cancelId: 1,
+        title: '未保存的修改',
+        message:
+          files.length === 1
+            ? '以下文件有未保存的修改，关闭前是否保存？'
+            : `以下 ${files.length} 个文件有未保存的修改，关闭前是否保存？`,
+        detail: describeDirtyFiles(files)
+      }
+      const window = BrowserWindow.fromWebContents(event.sender)
+      const result = window
+        ? await dialog.showMessageBox(window, options)
+        : await dialog.showMessageBox(options)
+      if (result.response === 0) {
+        return 'discard'
+      }
+      return result.response === 2 ? 'save' : 'cancel'
+    }
+  )
+
+  // 关闭流程失败（保存失败 / 弹不出确认框）：系统提示框告知，渲染进程不自绘弹窗
+  ipcMain.handle(
+    WORKSPACE_CHANNELS.showCloseFailure,
+    async (event, message: string): Promise<void> => {
+      const options: MessageBoxOptions = {
+        type: 'error',
+        buttons: ['知道了'],
+        defaultId: 0,
+        cancelId: 0,
+        title: '关闭文件失败',
+        message: typeof message === 'string' && message !== '' ? message : '关闭文件失败'
+      }
+      const window = BrowserWindow.fromWebContents(event.sender)
+      if (window) {
+        await dialog.showMessageBox(window, options)
+        return
+      }
+      await dialog.showMessageBox(options)
+    }
+  )
+}
+
+/** 确认框的详情：逐条列出有未保存修改的文件，过多时只展示前几条 */
+function describeDirtyFiles(files: string[]): string {
+  const LIMIT = 10
+  const lines = files.slice(0, LIMIT)
+  if (files.length > LIMIT) {
+    lines.push(`…等 ${files.length} 个文件`)
+  }
+  return lines.join('\n')
 }
 
 /** 删除前弹系统对话框确认，用户取消时返回 false */

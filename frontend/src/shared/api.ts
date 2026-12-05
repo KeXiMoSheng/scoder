@@ -37,7 +37,12 @@ import type { MemoryRuntimeSettings } from './memory/settings'
 import type { TerminalSettings } from './terminal/settings'
 import type { TerminalCreateResult, TerminalDataEvent, TerminalExitEvent } from './terminal/types'
 import type { ImportedTheme, ThemeImportResult } from './theme/types'
-import type { EditorTabsSnapshot, RecentProject } from './workspace/types'
+import type {
+  DirtyCloseChoice,
+  DirtyCloseRequest,
+  EditorTabsSnapshot,
+  RecentProject
+} from './workspace/types'
 
 /** 经 preload contextBridge 暴露给渲染进程的能力（白名单方法） */
 export interface ScoderAPI {
@@ -248,6 +253,10 @@ export interface ScoderAPI {
   saveOpenTabs: (path: string, snapshot: EditorTabsSnapshot) => Promise<void>
   /** 读取某项目上次未手动关闭的编辑器页签快照（无记录时返回 null） */
   getOpenTabs: (path: string) => Promise<EditorTabsSnapshot | null>
+  /** 关闭有未保存修改的页签前弹系统确认框：返回保存 / 不保存 / 取消 */
+  confirmDirtyClose: (request: DirtyCloseRequest) => Promise<DirtyCloseChoice>
+  /** 关闭流程失败（保存失败 / 弹不出确认框）时弹系统提示框 */
+  showCloseFailure: (message: string) => Promise<void>
   /** AI 助手通道：会话、流式事件与中止 */
   ai: AiAPI
   /** 浏览器页签（AI 工具与标题栏「打开浏览器」共用）：状态推送、原生页面布局与控制 */

@@ -3,7 +3,7 @@ import { attachmentKey } from '@shared/ai/attachments'
 import type { AiAttachment } from '@shared/ai/types'
 import type { BrowserTabState } from '@shared/browser/types'
 import type { GitFileStatus } from '@shared/git/types'
-import type { EditorTabsSnapshot, RecentProject } from '@shared/workspace/types'
+import type { DirtyCloseChoice, EditorTabsSnapshot, RecentProject } from '@shared/workspace/types'
 import AiDiffView from './components/AiDiffView'
 import AiSidebar from './components/AiSidebar'
 import BrowserPanel from './components/BrowserPanel'
@@ -29,7 +29,15 @@ import { useAiSessions } from './hooks/useAiSessions'
 import { useOpenedFiles } from './hooks/useOpenedFiles'
 import { useTheme } from './hooks/useTheme'
 import type { TextEncodingId } from '@shared/files/encoding'
-import { basename, isAbsolutePath, isAtOrUnder, joinPath, normalizePath } from './lib/filePath'
+import { extractErrorMessage } from './lib/errorMessage'
+import {
+  basename,
+  isAbsolutePath,
+  isAtOrUnder,
+  joinPath,
+  normalizePath,
+  relativePathNative
+} from './lib/filePath'
 import { previewKindOf } from './lib/filePreview'
 import { cn } from './lib/utils'
 
@@ -83,9 +91,6 @@ function App(): React.JSX.Element {
     open,
     activate,
     close,
-    closeOthers,
-    closeToRight,
-    closeAll,
     remap,
     closeUnder,
     restore
@@ -227,11 +232,126 @@ function App(): React.JSX.Element {
     setActiveBrowserSession(null)
   }, [browserTabs])
 
-  /** 关闭全部页签：文件与 AI 浏览器一起收掉 */
+  /**
+   * 关闭一组文件标签：其中存在未保存修改时先弹系统确认框（不保存 / 取消 / 保存），
+   * 用户做出选择后再执行真正的关闭。确认框是应用模态的，期间不会再产生新的编辑。
+   */
+  const requestClose = useCallback(
+    (closePaths: string[], options?: { closeBrowser?: boolean; after?: () => void }): void => {
+      const dirtyFiles = files.filter(
+        (file) => closePaths.includes(file.path) && dirtyPaths.has(file.path)
+      )
+      /** 真正执行关闭：移除标签、按需关掉浏览器页签、跑后续动作 */
+      const perform = (): void => {
+        for (const path of closePaths) {
+          close(path)
+        }
+        if (options?.closeBrowser) {
+          closeAllBrowserTabs()
+        }
+        options?.after?.()
+      }
+      if (dirtyFiles.length === 0) {
+        perform()
+        return
+      }
+      void (async (): Promise<void> => {
+        let choice: DirtyCloseChoice
+        try {
+          choice = await window.api.confirmDirtyClose({
+            // 项目内文件展示相对路径，项目外的文件原样给出绝对路径
+            files: dirtyFiles.map((file) =>
+              relativePathNative(file.path, projectPath ?? file.path)
+            )
+          })
+        } catch (reason) {
+          void window.api.showCloseFailure(
+            `无法弹出关闭确认框，已取消本次关闭：${extractErrorMessage(reason)}`
+          )
+          return
+        }
+        if (choice === 'cancel') {
+          return
+        }
+        if (choice === 'discard') {
+          // 不保存：丢弃内存里的改动（重新打开时从磁盘读取）
+          for (const file of dirtyFiles) {
+            editorRef.current?.dropCachedUnder(file.path)
+          }
+          // dropCachedUnder 只清理编辑器内部状态：全应用共享的未保存集合要在这里一并剔除，
+          // 否则文件树等位置会继续为已经丢弃改动的文件显示脏点
+          const discarded = new Set(dirtyFiles.map((file) => file.path))
+          setDirtyPaths((prev) => {
+            let changed = false
+            const next = new Set<string>()
+            for (const path of prev) {
+              if (discarded.has(path)) {
+                changed = true
+              } else {
+                next.add(path)
+              }
+            }
+            return changed ? next : prev
+          })
+          perform()
+          return
+        }
+        // 保存：全部成功后才关闭；任一失败则取消本次关闭并提示原因
+        try {
+          for (const file of dirtyFiles) {
+            await editorRef.current?.saveDirtyUnder(file.path)
+          }
+        } catch (reason) {
+          void window.api.showCloseFailure(`保存失败，已取消关闭：${extractErrorMessage(reason)}`)
+          return
+        }
+        perform()
+      })()
+    },
+    [close, closeAllBrowserTabs, dirtyPaths, files, projectPath]
+  )
+
+  /** 关闭全部页签：文件与 AI 浏览器一起收掉（有未保存修改时先确认） */
   const closeAllTabs = useCallback((): void => {
-    closeAll()
-    closeAllBrowserTabs()
-  }, [closeAll, closeAllBrowserTabs])
+    requestClose(
+      files.map((file) => file.path),
+      { closeBrowser: true }
+    )
+  }, [files, requestClose])
+
+  /** 关闭单个页签：有未保存修改时先确认（标签栏 × 与右键「关闭」共用） */
+  const handleCloseTab = useCallback(
+    (path: string): void => {
+      requestClose([path])
+    },
+    [requestClose]
+  )
+
+  /** 关闭其它页签：保留指定文件，其余文件与浏览器页签一起关闭（有未保存修改时先确认） */
+  const handleCloseOtherTabs = useCallback(
+    (path: string): void => {
+      requestClose(
+        files.filter((file) => file.path !== path).map((file) => file.path),
+        { closeBrowser: true }
+      )
+    },
+    [files, requestClose]
+  )
+
+  /** 关闭指定文件右侧的页签（含浏览器页签；有未保存修改时先确认） */
+  const handleCloseTabsToRight = useCallback(
+    (path: string): void => {
+      const index = files.findIndex((file) => file.path === path)
+      if (index === -1) {
+        return
+      }
+      requestClose(
+        files.slice(index + 1).map((file) => file.path),
+        { closeBrowser: true }
+      )
+    },
+    [files, requestClose]
+  )
 
   /** 关闭一个浏览器页签（同时销毁页面与登录状态） */
   const closeBrowserTab = useCallback((sessionId: string): void => {
@@ -292,25 +412,32 @@ function App(): React.JSX.Element {
   /** 打开一个具体目录：同步工作区状态、清空上一个项目的标签与脏标记，并写入最近项目 */
   const openProjectPath = useCallback(
     (dirPath: string): void => {
-      setProjectPath(dirPath)
-      // 同一路径重新打开（例如目录被删后重建）也要让文件树重挂载、重新读盘
-      setProjectEpoch((epoch) => epoch + 1)
-      setSearchPalette(null)
-      closeAll()
-      closeAllBrowserTabs()
-      setDirtyPaths(new Set())
-      // 附件属于上一个项目，切换项目后不再继续待发送
-      setAiAttachments([])
-      // AI 改动视图绑定上一个项目，切换后收起
-      setDiffView(null)
-      // 打开新目录时确保文件树可见（之前可能被拖拽收起）
-      setSidebarVisible(true)
-      // 手动打开视为全新开始：立即标记已装载，随后的空标签列表会清掉该项目旧快照，
-      // 后续新开的标签再回写（重启时才走自动恢复）
-      tabsHydratedProjectRef.current = dirPath
-      void window.api.recordProjectOpened(dirPath).then(refreshRecent)
+      // 切换项目会关掉全部页签：有未保存修改时先让用户决定，确认后再切换
+      requestClose(
+        files.map((file) => file.path),
+        {
+          closeBrowser: true,
+          after: () => {
+            setProjectPath(dirPath)
+            // 同一路径重新打开（例如目录被删后重建）也要让文件树重挂载、重新读盘
+            setProjectEpoch((epoch) => epoch + 1)
+            setSearchPalette(null)
+            setDirtyPaths(new Set())
+            // 附件属于上一个项目，切换项目后不再继续待发送
+            setAiAttachments([])
+            // AI 改动视图绑定上一个项目，切换后收起
+            setDiffView(null)
+            // 打开新目录时确保文件树可见（之前可能被拖拽收起）
+            setSidebarVisible(true)
+            // 手动打开视为全新开始：立即标记已装载，随后的空标签列表会清掉该项目旧快照，
+            // 后续新开的标签再回写（重启时才走自动恢复）
+            tabsHydratedProjectRef.current = dirPath
+            void window.api.recordProjectOpened(dirPath).then(refreshRecent)
+          }
+        }
+      )
     },
-    [closeAll, closeAllBrowserTabs, refreshRecent]
+    [files, refreshRecent, requestClose]
   )
 
   const handleOpenProject = useCallback(async (): Promise<void> => {
@@ -322,19 +449,26 @@ function App(): React.JSX.Element {
 
   /** 关闭当前文件夹：清空项目路径、标签页与脏标记，回到未打开状态；同时取消下次启动的自动打开 */
   const handleCloseProject = useCallback((): void => {
-    // 手动关闭：清除该项目下次启动的恢复项与页签快照（MRU 历史保留）
-    if (projectPath !== null) {
-      void window.api.clearRestoreProject(projectPath)
-      tabsHydratedProjectRef.current = null
-    }
-    setProjectPath(null)
-    setSearchPalette(null)
-    closeAll()
-    closeAllBrowserTabs()
-    setDirtyPaths(new Set())
-    setAiAttachments([])
-    setDiffView(null)
-  }, [closeAll, closeAllBrowserTabs, projectPath])
+    // 关闭文件夹会关掉全部页签：有未保存修改时先让用户决定，确认后再关闭
+    requestClose(
+      files.map((file) => file.path),
+      {
+        closeBrowser: true,
+        after: () => {
+          // 手动关闭：清除该项目下次启动的恢复项与页签快照（MRU 历史保留）
+          if (projectPath !== null) {
+            void window.api.clearRestoreProject(projectPath)
+            tabsHydratedProjectRef.current = null
+          }
+          setProjectPath(null)
+          setSearchPalette(null)
+          setDirtyPaths(new Set())
+          setAiAttachments([])
+          setDiffView(null)
+        }
+      }
+    )
+  }, [files, projectPath, requestClose])
 
   // 应用启动：读取上次未手动关闭的目录并自动打开，恢复其未关闭的编辑器页签，同时加载最近项目列表
   useEffect(() => {
@@ -922,9 +1056,9 @@ function App(): React.JSX.Element {
                   dirtyPaths={dirtyPaths}
                   gitStatuses={gitStatuses}
                   onActivate={handleActivateTab}
-                  onClose={close}
-                  onCloseOthers={closeOthers}
-                  onCloseToRight={closeToRight}
+                  onClose={handleCloseTab}
+                  onCloseOthers={handleCloseOtherTabs}
+                  onCloseToRight={handleCloseTabsToRight}
                   onCloseAll={closeAllTabs}
                   onActivateBrowser={activateBrowserTab}
                   onCloseBrowser={closeBrowserTab}

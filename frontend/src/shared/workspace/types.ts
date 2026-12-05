@@ -18,3 +18,12 @@ export interface EditorTabsSnapshot {
   files: RestoredEditorFile[]
   activePath: string | null
 }
+
+/** 关闭有未保存修改的页签时，用户在系统确认框里的选择 */
+export type DirtyCloseChoice = 'save' | 'discard' | 'cancel'
+
+/** 系统确认框的入参：把有未保存修改的文件交给主进程拼出提示文案 */
+export interface DirtyCloseRequest {
+  /** 有未保存修改的文件展示路径（项目内为相对路径，逐条列出） */
+  files: string[]
+}
