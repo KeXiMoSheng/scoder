@@ -1156,8 +1156,12 @@ function App(): React.JSX.Element {
             />
           ) : null}
         </div>
+        {/* 设置页必须盖住工作区里的浮层（diff 遮罩 z-30、采纳/拒绝条 z-20、
+            会话历史下拉 z-40）：工作区虽然加了 invisible，但 Monaco 的行内 diff
+            会给它的编辑器内联写上 visibility: visible（另一侧靠它隐藏），这层
+            显式值会盖过父级继承的 visibility: hidden，diff 就会画到设置页上面 */}
         {settingsOpen ? (
-          <div className="absolute inset-0 z-20 flex bg-base">
+          <div className="absolute inset-0 z-40 flex bg-base">
             <SettingsPage
               onClose={closeSettings}
               initialSection={settingsSection}
