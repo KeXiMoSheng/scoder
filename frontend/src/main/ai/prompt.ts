@@ -60,6 +60,7 @@ export function buildSystemPrompt(
     questionSection(),
     discoverySection(),
     commandSection(),
+    terminalSection(platform),
     writeSection(),
     failureSection()
   ]
@@ -148,6 +149,23 @@ function commandSection(): string {
   ].join('\n')
 }
 
+/**
+ * 常驻终端：需要进程一直活着时用，讲清与 bash 的分工、服务的启动方式和交互手段。
+ * 这些工具操作的就是底部命令行面板里的终端，用户能看到也能接管。
+ */
+function terminalSection(platform: NodeJS.Platform): string {
+  const shell = platform === 'win32' ? 'PowerShell' : 'bash'
+  return [
+    '常驻终端的规则：',
+    `1. 需要进程长期运行（dev server、watch、数据库、REPL、需要持续输入的程序）时用 terminal_open / terminal_run，不要用 bash 等它结束：bash 有超时，命令结束或超时都会杀掉进程，终端则一直保留。`,
+    `2. AI 打开的终端叫 scoder agent，显示在底部命令行面板，用户可以看见并直接接管；同一个终端里的 cd、环境变量与启动的进程都会保留。需要干净环境或并发任务时用 terminal_open 再开一个。`,
+    `3. 起服务这类不会自己结束的命令，terminal_run 传 wait=false：命令继续在终端里跑，再用 terminal_read（可带 wait_ms）读取启动日志；确认就绪后再继续后面的步骤。服务退出后 running 会自动变成 false，退出码也会更新。需要停止时用 terminal_interrupt，全部用完用 terminal_close。`,
+    `4. 交互式程序（REPL、确认提示）也先用 terminal_run 传 wait=false 启动，再用 terminal_write 输入（默认补回车）、terminal_read 看反应；不要用 terminal_write 执行普通命令，普通命令一律用 terminal_run，它会在命令结束时把输出与退出码一起返回。`,
+    `5. scoder agent 里执行的是 ${shell}，命令写法与 bash 工具基本一致；终端不会自动清理进程，启动的服务在会话结束前会一直占用端口，任务完成后主动关闭。`,
+    '6. 构建、测试、git 等会自己结束的短命令继续用 bash；已经用终端跑的命令不必再用 bash 重跑。'
+  ].join('\n')
+}
+
 /** 改代码：先读后改，优先定点编辑 */
 function writeSection(): string {
   return [
@@ -189,7 +207,7 @@ function failureSection(): string {
 function browserSection(vision: boolean): string {
   return [
     '浏览器测试的规则：',
-    '1. 测试前端页面前，先用 bash 启动 dev server 并确认端口可用，再用 browser_open 打开对应地址（默认按 http:// 补全）；页面会显示在编辑器新增的浏览器页签里。',
+    '1. 测试前端页面前，先用 terminal_open + terminal_run（wait=false）在常驻终端里启动 dev server，用 terminal_read 确认端口可用，再用 browser_open 打开对应地址（默认按 http:// 补全）；页面会显示在编辑器新增的浏览器页签里。dev server 需要一直运行，不要用 bash 启动，否则超时后会被杀掉。',
     '2. 操作页面前先 browser_snapshot：它给出标题、可见文字与 eN 引用的可交互元素；点击/输入都使用引用，不要猜选择器。',
     '3. 页面更新后引用可能失效，重新快照再继续；不要原样重复同一次点击。',
     vision

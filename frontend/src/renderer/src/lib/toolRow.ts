@@ -77,6 +77,38 @@ export const TOOL_ROW_DEFINITIONS: Record<string, ToolRowDefinition> = {
     title: '执行命令',
     summaryKeys: ['command']
   },
+  terminal_open: {
+    variant: 'bash',
+    title: '打开终端'
+  },
+  terminal_run: {
+    variant: 'bash',
+    title: '终端命令',
+    summaryKeys: ['command']
+  },
+  terminal_read: {
+    // 与“列出目录”同一套只读图标：读取终端输出属于查看类操作
+    variant: 'read',
+    title: '读取终端输出'
+  },
+  terminal_write: {
+    variant: 'bash',
+    title: '终端输入',
+    summaryKeys: ['input']
+  },
+  terminal_interrupt: {
+    variant: 'bash',
+    title: '中断终端'
+  },
+  terminal_close: {
+    variant: 'bash',
+    title: '关闭终端'
+  },
+  terminal_list: {
+    // 与“列出目录”同一套只读图标
+    variant: 'read',
+    title: '查看终端列表'
+  },
   write: {
     variant: 'write',
     title: '写入',

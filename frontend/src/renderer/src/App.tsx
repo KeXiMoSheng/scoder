@@ -818,6 +818,14 @@ function App(): React.JSX.Element {
     setTerminalVisible(false)
   }, [])
 
+  // AI 工具打开常驻终端时自动展开命令行面板：用户能看见它正在操作的 shell，
+  // 也能随时接管；焦点留在原处（面板内部会抑制这次展开的抢焦点行为）
+  useEffect(() => {
+    return window.api.onTerminalOpened(() => {
+      openTerminal()
+    })
+  }, [openTerminal])
+
   /** 切换 AI 侧边栏显隐（标题栏按钮与全局快捷键共用）；打开时若无会话则自动新建一个 */
   const toggleAiPanel = useCallback((): void => {
     const nextVisible = !aiPanelVisible

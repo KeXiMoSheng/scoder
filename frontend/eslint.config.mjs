@@ -18,7 +18,8 @@ export default defineConfig(
       '**/.question-smoke',
       '**/.compaction-smoke',
       '**/.browser-smoke',
-      '**/.memory-smoke'
+      '**/.memory-smoke',
+      '**/.terminal-smoke'
     ]
   },
   tseslint.configs.recommended,

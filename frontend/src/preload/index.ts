@@ -36,7 +36,11 @@ import { MEMORY_CHANNELS } from '../shared/memory/events'
 import { MEMORY_SETTINGS_CHANNELS } from '../shared/memory/settings'
 import { TERMINAL_CHANNELS } from '../shared/terminal/events'
 import { TERMINAL_SETTINGS_CHANNELS, type TerminalSettings } from '../shared/terminal/settings'
-import type { TerminalDataEvent, TerminalExitEvent } from '../shared/terminal/types'
+import type {
+  TerminalDataEvent,
+  TerminalExitEvent,
+  TerminalOpenedEvent
+} from '../shared/terminal/types'
 import { THEME_CHANNELS } from '../shared/theme/events'
 import type { ThemeImportResult } from '../shared/theme/types'
 import { WINDOW_CHANNELS } from '../shared/window/events'
@@ -201,6 +205,13 @@ const api: ScoderAPI = {
     ipcRenderer.on(TERMINAL_CHANNELS.exit, listener)
     return () => ipcRenderer.removeListener(TERMINAL_CHANNELS.exit, listener)
   },
+  onTerminalOpened: (callback: (event: TerminalOpenedEvent) => void) => {
+    const listener = (_event: IpcRendererEvent, payload: TerminalOpenedEvent): void =>
+      callback(payload)
+    ipcRenderer.on(TERMINAL_CHANNELS.opened, listener)
+    return () => ipcRenderer.removeListener(TERMINAL_CHANNELS.opened, listener)
+  },
+  listTerminals: () => ipcRenderer.invoke(TERMINAL_CHANNELS.list),
   // 终端设置：设置页自动探测 PowerShell 7 并预填路径，选择/测试都由主进程完成
   getTerminalSettings: () => ipcRenderer.invoke(TERMINAL_SETTINGS_CHANNELS.get),
   saveTerminalSettings: (input: TerminalSettings) =>

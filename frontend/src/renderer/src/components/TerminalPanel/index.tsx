@@ -1,9 +1,10 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { X } from 'lucide-react'
 import '@xterm/xterm/css/xterm.css'
-import type { TerminalShellInfo } from '@shared/terminal/types'
+import type { TerminalOpenedEvent, TerminalShellInfo } from '@shared/terminal/types'
 import { extractErrorMessage } from '../../lib/errorMessage'
 import type { TerminalPanelHandle, TerminalPanelProps } from './types'
 
@@ -72,8 +73,10 @@ interface TerminalSessionView {
   term: Terminal
   fitAddon: FitAddon
   container: HTMLDivElement
-  /** pty 会话 id；创建回执前与进程退出后为 null */
+  /** pty 会话 id；创建回执前为 null，进程退出后保留（用于识别 AI 的关闭事件） */
   ptyId: number | null
+  /** 进程是否已经退出：退出后保留 ptyId 以便识别 AI 的关闭事件，但不再写入/缩放 */
+  dead: boolean
   /** 剥离 SGR 着色的输出过滤器（跨数据块的截断序列在其中缓冲） */
   stripColors: (chunk: string) => string
 }
@@ -82,6 +85,14 @@ interface TerminalSessionView {
 interface TerminalTab {
   uid: number
   title: string
+}
+
+/** 右键菜单：坐标、目标会话与打开时捕获的选中文本 */
+interface TerminalMenu {
+  x: number
+  y: number
+  uid: number
+  selection: string
 }
 
 /** 仅显示激活会话的容器（其余会话隐藏但保持挂载，进程继续运行） */
@@ -113,19 +124,34 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
   const [tabs, setTabs] = useState<TerminalTab[]>([])
   // 激活会话的 uid；渲染态与 ref 双份：事件回调和命令式逻辑需要即时读最新值
   const [activeUid, setActiveUid] = useState<number | null>(null)
+  const [menu, setMenu] = useState<TerminalMenu | null>(null)
   const activeUidRef = useRef<number | null>(null)
   const nextUidRef = useRef(1)
   // 会话创建是异步的：pty id 回执前收到的输出/退出先按 pty id 缓存，待认领后回放
   const pendingDataByPtyIdRef = useRef(new Map<number, string[]>())
-  const pendingExitByPtyIdRef = useRef(new Map<number, number>())
+  const pendingExitByPtyIdRef = useRef(new Map<number, { exitCode: number; closed: boolean }>())
+  // 已经关闭的 pty id：关闭后迟到的输出直接丢弃，不再进 pending 缓存
+  const closedPtyIdsRef = useRef(new Set<number>())
   // 合并同一帧内的多次适配请求（拖拽面板时 ResizeObserver 会高频触发）
   const fitFrameRef = useRef<number | null>(null)
   // 新建会话时用 ref 取最新的启动目录，避免回调闭包读到旧值
   const cwdRef = useRef(cwd)
+  // 面板可见状态与“不要抢焦点”标记：
+  // AI 打开终端时会自动展开面板，但用户可能正在输入框里打字，不能把焦点抢到终端里
+  const visibleRef = useRef(visible)
+  const suppressFocusRef = useRef(false)
 
   useEffect(() => {
     cwdRef.current = cwd
   }, [cwd])
+
+  useEffect(() => {
+    visibleRef.current = visible
+    if (!visible) {
+      // 面板收起时不要留下浮在外面的右键菜单
+      setMenu(null)
+    }
+  }, [visible])
 
   /** 按容器当前尺寸适配指定会话，尺寸有变化时同步其 pty 的列数/行数 */
   const fitSession = useCallback((session: TerminalSessionView): void => {
@@ -141,7 +167,8 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
     session.fitAddon.fit()
     if (
       (session.term.cols !== previousCols || session.term.rows !== previousRows) &&
-      session.ptyId !== null
+      session.ptyId !== null &&
+      !session.dead
     ) {
       window.api.resizeTerminal(session.ptyId, session.term.cols, session.term.rows)
     }
@@ -164,15 +191,9 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
     })
   }, [fitActiveSession])
 
-  /** pty 进程退出：清除会话 id 并写出提示（标签保留，供用户查看最终输出） */
-  const handlePtyExit = useCallback((session: TerminalSessionView, exitCode: number): void => {
-    session.ptyId = null
-    session.term.write(`\r\n[进程已退出（退出码 ${exitCode}）]\r\n`)
-  }, [])
-
-  /** 激活会话：仅切换显示层（其余会话保持存活），并重新适配尺寸、聚焦 */
+  /** 激活会话：仅切换显示层（其余会话保持存活），并重新适配尺寸；focus 控制是否抢键盘焦点 */
   const activateSession = useCallback(
-    (uid: number): void => {
+    (uid: number, focus = true): void => {
       activeUidRef.current = uid
       showActiveContainer(sessionsRef.current, uid)
       setActiveUid(uid)
@@ -180,17 +201,78 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
       if (session) {
         // 从 display:none 切回可见后必须重新适配（隐藏期间容器无尺寸，fit 不生效）
         fitSession(session)
-        session.term.focus()
+        if (focus) {
+          session.term.focus()
+        }
       }
     },
     [fitSession]
   )
 
-  /** 新建终端会话（标签）并激活；容器与 xterm 均为命令式创建，React 只渲染标签栏 */
-  const createSession = useCallback((): void => {
+  /** 移除一个终端视图（不负责结束 pty）：释放 xterm、移除容器与页签，并切换激活会话 */
+  const dropSessionView = useCallback(
+    (session: TerminalSessionView, focusNext = true): void => {
+      const index = sessionsRef.current.indexOf(session)
+      if (index < 0) {
+        return
+      }
+      sessionsRef.current.splice(index, 1)
+      session.term.dispose()
+      session.container.remove()
+      setTabs((prev) => prev.filter((tab) => tab.uid !== session.uid))
+      if (sessionsRef.current.length === 0) {
+        // 没有终端可显示：收起面板（底部拖拽条保留，展开时会自动创建新会话）
+        activeUidRef.current = null
+        setActiveUid(null)
+        onRequestHide()
+        return
+      }
+      if (activeUidRef.current === session.uid) {
+        // 激活被关闭标签的相邻会话（优先右侧，越界时取左侧）
+        const next = sessionsRef.current[Math.min(index, sessionsRef.current.length - 1)]
+        if (next) {
+          activateSession(next.uid, focusNext)
+        }
+      }
+    },
+    [activateSession, onRequestHide]
+  )
+
+  /**
+   * pty 进程退出：主动关闭时直接移除页签；
+   * 进程自己退出时保留页签并写出退出码，供用户回看最终输出。
+   */
+  const handlePtyExit = useCallback(
+    (session: TerminalSessionView, exitCode: number, closed = false): void => {
+      if (closed) {
+        session.dead = true
+        // AI 主动关闭终端时不要顺带把焦点切到别的终端
+        dropSessionView(session, false)
+        return
+      }
+      session.dead = true
+      session.term.write(`\r\n[进程已退出（退出码 ${exitCode}）]\r\n`)
+    },
+    [dropSessionView]
+  )
+
+  /** 打开某个终端的右键菜单（复制 / 选择全部 / 粘贴 / 清除 / 终止终端） */
+  const openMenu = useCallback((uid: number, x: number, y: number): void => {
+    const session = sessionsRef.current.find((item) => item.uid === uid)
+    if (!session) {
+      return
+    }
+    setMenu({ x, y, uid, selection: session.term.getSelection() })
+  }, [])
+
+  /**
+   * 挂载一个终端视图（容器 + xterm + 键盘/复制粘贴处理），pty 由调用方认领。
+   * 用户新建与 AI 打开共用这一段：两者只是 pty 的来源不同。
+   */
+  const mountSession = useCallback((): TerminalSessionView | null => {
     const body = bodyRef.current
     if (!body) {
-      return
+      return null
     }
     const container = document.createElement('div')
     container.className = 'h-full w-full'
@@ -212,14 +294,14 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
       fitAddon,
       container,
       ptyId: null,
+      dead: false,
       stripColors: createColorStripper()
     }
     nextUidRef.current += 1
-    const title = resolveTerminalTitle()
 
     // 用户键入 → pty（进程已退出时静默忽略）
     term.onData((data) => {
-      if (session.ptyId !== null) {
+      if (session.ptyId !== null && !session.dead) {
         window.api.writeTerminal(session.ptyId, data)
       }
     })
@@ -259,12 +341,28 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
       return true
     })
 
+    // 终端里右键：不弹系统菜单，改为 scoder 自己的操作菜单
+    container.addEventListener('contextmenu', (event) => {
+      event.preventDefault()
+      openMenu(session.uid, event.clientX, event.clientY)
+    })
+
+    return session
+  }, [openMenu])
+
+  /** 新建终端会话（标签）并激活；容器与 xterm 均为命令式创建，React 只渲染标签栏 */
+  const createSession = useCallback((): void => {
+    const session = mountSession()
+    if (!session) {
+      return
+    }
+    const title = resolveTerminalTitle()
     sessionsRef.current.push(session)
     setTabs((prev) => [...prev, { uid: session.uid, title }])
     activateSession(session.uid)
 
     window.api
-      .createTerminal(cwdRef.current, term.cols, term.rows)
+      .createTerminal(cwdRef.current, session.term.cols, session.term.rows)
       .then(({ id, shell }) => {
         session.ptyId = id
         // 版本探测在主进程完成：页签先用占位名，拿到回执后换成 ps+版本号
@@ -272,60 +370,93 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
         setTabs((prev) => prev.map((tab) => (tab.uid === session.uid ? { ...tab, title } : tab)))
         // 回执期间容器可能已重新适配（如收起状态下新建、面板随即展开）：
         // 按当前行列补一次尺寸同步，避免 pty 停留在创建时的旧尺寸
-        window.api.resizeTerminal(id, term.cols, term.rows)
+        window.api.resizeTerminal(id, session.term.cols, session.term.rows)
         // 回执前已到达的输出按 pty id 缓存，认领后按序回放
         const buffered = pendingDataByPtyIdRef.current.get(id)
         if (buffered) {
           pendingDataByPtyIdRef.current.delete(id)
-          term.write(session.stripColors(buffered.join('')))
+          session.term.write(session.stripColors(buffered.join('')))
         }
         // 启动即退出的极罕见场景：退出事件先于回执到达
-        const exitCode = pendingExitByPtyIdRef.current.get(id)
-        if (exitCode !== undefined) {
+        const exit = pendingExitByPtyIdRef.current.get(id)
+        if (exit !== undefined) {
           pendingExitByPtyIdRef.current.delete(id)
-          handlePtyExit(session, exitCode)
+          handlePtyExit(session, exit.exitCode, exit.closed)
         }
       })
       .catch((reason: unknown) => {
-        term.write(`终端启动失败：${extractErrorMessage(reason)}\r\n`)
+        session.term.write(`终端启动失败：${extractErrorMessage(reason)}\r\n`)
       })
-  }, [activateSession, handlePtyExit])
+  }, [activateSession, handlePtyExit, mountSession])
+
+  /**
+   * 认领主进程已创建好的终端会话（AI 打开的常驻终端）。
+   * 输出/退出事件可能比这个事件先到，统一从 pending 缓存里回放。
+   */
+  const adoptSession = useCallback(
+    (info: TerminalOpenedEvent): void => {
+      if (closedPtyIdsRef.current.has(info.id)) {
+        return
+      }
+      const existing = sessionsRef.current.find((item) => item.ptyId === info.id)
+      if (existing) {
+        activateSession(existing.uid, false)
+        return
+      }
+      const session = mountSession()
+      if (!session) {
+        return
+      }
+      session.ptyId = info.id
+      // AI 打开的终端固定叫 scoder agent：和提示符里的名字一致，用户一眼能认出来
+      const title = info.owner === 'ai' ? 'scoder agent' : terminalTitle(info.shell)
+      sessionsRef.current.push(session)
+      setTabs((prev) => [...prev, { uid: session.uid, title }])
+      if (!visibleRef.current) {
+        // 面板还没展开时由 AI 事件触发展开：不要抢走输入框的焦点
+        suppressFocusRef.current = true
+        activateSession(session.uid, false)
+      } else if (activeUidRef.current === null) {
+        activateSession(session.uid, false)
+      } else {
+        // 面板已经开着：只加页签，不切走用户正在看的终端（切走会让 xterm 失去焦点）
+        showActiveContainer(sessionsRef.current, activeUidRef.current)
+      }
+      // 主进程按 100×30 起的 shell：面板里的 xterm 先按自己的尺寸同步一次，
+      // 面板展开后 ResizeObserver 还会再适配
+      if (!session.dead) {
+        window.api.resizeTerminal(info.id, session.term.cols, session.term.rows)
+      }
+      const buffered = pendingDataByPtyIdRef.current.get(info.id)
+      if (buffered) {
+        pendingDataByPtyIdRef.current.delete(info.id)
+        session.term.write(session.stripColors(buffered.join('')))
+      }
+      const exit = pendingExitByPtyIdRef.current.get(info.id)
+      if (exit !== undefined) {
+        pendingExitByPtyIdRef.current.delete(info.id)
+        handlePtyExit(session, exit.exitCode, exit.closed)
+      }
+    },
+    [activateSession, handlePtyExit, mountSession]
+  )
 
   /** 关闭指定终端会话：杀死 pty 并释放 xterm；关闭最后一个时收起面板 */
   const closeSession = useCallback(
     (uid: number): void => {
-      const index = sessionsRef.current.findIndex((item) => item.uid === uid)
-      const session = sessionsRef.current[index]
+      const session = sessionsRef.current.find((item) => item.uid === uid)
       if (!session) {
         return
       }
-      sessionsRef.current.splice(index, 1)
       if (session.ptyId !== null) {
         pendingDataByPtyIdRef.current.delete(session.ptyId)
         pendingExitByPtyIdRef.current.delete(session.ptyId)
         void window.api.disposeTerminal(session.ptyId)
         session.ptyId = null
       }
-      session.term.dispose()
-      session.container.remove()
-      setTabs((prev) => prev.filter((tab) => tab.uid !== uid))
-
-      if (sessionsRef.current.length === 0) {
-        // 没有终端可显示：收起面板（底部拖拽条保留，展开时会自动创建新会话）
-        activeUidRef.current = null
-        setActiveUid(null)
-        onRequestHide()
-        return
-      }
-      if (activeUidRef.current === uid) {
-        // 激活被关闭标签的相邻会话（优先右侧，越界时取左侧）
-        const next = sessionsRef.current[Math.min(index, sessionsRef.current.length - 1)]
-        if (next) {
-          activateSession(next.uid)
-        }
-      }
+      dropSessionView(session)
     },
-    [activateSession, onRequestHide]
+    [dropSessionView]
   )
 
   // 供父级（全局快捷键 Ctrl+Shift+`）新建终端
@@ -334,6 +465,9 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
   // 面板级单次订阅：输出/退出事件按 pty id 分发给对应会话
   useEffect(() => {
     const unsubscribeData = window.api.onTerminalData(({ id, data }) => {
+      if (closedPtyIdsRef.current.has(id)) {
+        return
+      }
       const session = sessionsRef.current.find((item) => item.ptyId === id)
       if (session) {
         session.term.write(session.stripColors(data))
@@ -347,19 +481,38 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
         pendingDataByPtyIdRef.current.set(id, [data])
       }
     })
-    const unsubscribeExit = window.api.onTerminalExit(({ id, exitCode }) => {
+    const unsubscribeExit = window.api.onTerminalExit(({ id, exitCode, closed }) => {
       const session = sessionsRef.current.find((item) => item.ptyId === id)
       if (session) {
-        handlePtyExit(session, exitCode)
+        handlePtyExit(session, exitCode, closed === true)
         return
       }
-      pendingExitByPtyIdRef.current.set(id, exitCode)
+      // 主动关闭产生的退出事件没有页签可更新（面板里点关闭时视图已先移除）
+      if (closed === true) {
+        closedPtyIdsRef.current.add(id)
+        pendingDataByPtyIdRef.current.delete(id)
+        pendingExitByPtyIdRef.current.delete(id)
+        return
+      }
+      pendingExitByPtyIdRef.current.set(id, { exitCode, closed: false })
     })
+    // AI 工具打开的常驻终端：把它挂成一个页签，用户能看见并接管
+    const unsubscribeOpened = window.api.onTerminalOpened(adoptSession)
+    // 界面重载后主进程里的终端还活着：把本窗口的会话重新挂回页签
+    void window.api
+      .listTerminals()
+      .then((sessions) => {
+        for (const session of sessions) {
+          adoptSession(session)
+        }
+      })
+      .catch(() => undefined)
     return () => {
       unsubscribeData()
       unsubscribeExit()
+      unsubscribeOpened()
     }
-  }, [handlePtyExit])
+  }, [adoptSession, handlePtyExit])
 
   // 容器尺寸变化（拖拽面板高度/窗口缩放）→ 重新适配激活会话
   useEffect(() => {
@@ -382,6 +535,11 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
       return
     }
     fitActiveSession()
+    // AI 打开终端导致的面板展开：保持在用户原来输入的位置
+    if (suppressFocusRef.current) {
+      suppressFocusRef.current = false
+      return
+    }
     const session = sessionsRef.current.find((item) => item.uid === activeUidRef.current)
     session?.term.focus()
   }, [visible, createSession, fitActiveSession])
@@ -390,6 +548,20 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
   useEffect(() => {
     applyTerminalTheme(sessionsRef.current, buildTerminalTheme())
   }, [themeId])
+
+  // 右键菜单打开时按 Esc 关闭
+  useEffect(() => {
+    if (menu === null) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setMenu(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [menu])
 
   // 组件卸载：释放全部会话（xterm、pty 进程与挂载容器）
   useEffect(() => {
@@ -442,6 +614,11 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
                 }
                 title={`${tab.title}\n复制：Ctrl+Shift+C\n粘贴：Ctrl+Shift+V`}
                 onClick={() => activateSession(tab.uid)}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  openMenu(tab.uid, event.clientX, event.clientY)
+                }}
               >
                 <span className="truncate">{tab.title}</span>
                 <button
@@ -487,6 +664,98 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
         </div>
       </header>
       <div ref={bodyRef} className="min-h-0 flex-1 overflow-hidden" />
+      {menu !== null
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-[70]"
+              onMouseDown={() => setMenu(null)}
+              onWheel={() => setMenu(null)}
+            >
+              <div
+                className="fixed min-w-[156px] rounded-md border border-line bg-elevated py-1 text-[12px] text-fg shadow-[0_12px_40px_rgba(0,0,0,0.45)]"
+                style={{
+                  left: Math.min(menu.x, Math.max(8, window.innerWidth - 168)),
+                  top: Math.min(menu.y, Math.max(8, window.innerHeight - 168))
+                }}
+                onMouseDown={(event) => event.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  disabled={menu.selection.length === 0}
+                  className="flex h-7 w-full items-center rounded px-3 text-left transition-colors hover:bg-hover disabled:cursor-default disabled:text-dim disabled:hover:bg-transparent"
+                  onClick={() => {
+                    if (menu.selection.length > 0) {
+                      void navigator.clipboard.writeText(menu.selection)
+                    }
+                    setMenu(null)
+                  }}
+                >
+                  复制
+                </button>
+                <button
+                  type="button"
+                  className="flex h-7 w-full items-center rounded px-3 text-left transition-colors hover:bg-hover"
+                  onClick={() => {
+                    const session = sessionsRef.current.find((item) => item.uid === menu.uid)
+                    if (session && !session.dead) {
+                      session.term.selectAll()
+                      session.term.focus()
+                    }
+                    setMenu(null)
+                  }}
+                >
+                  选择全部
+                </button>
+                <button
+                  type="button"
+                  className="flex h-7 w-full items-center rounded px-3 text-left transition-colors hover:bg-hover"
+                  onClick={() => {
+                    const uid = menu.uid
+                    setMenu(null)
+                    void navigator.clipboard
+                      .readText()
+                      .then((text) => {
+                        if (text.length === 0) {
+                          return
+                        }
+                        const session = sessionsRef.current.find((item) => item.uid === uid)
+                        if (session && !session.dead) {
+                          session.term.paste(text)
+                          session.term.focus()
+                        }
+                      })
+                      .catch(() => undefined)
+                  }}
+                >
+                  粘贴
+                </button>
+                <button
+                  type="button"
+                  className="flex h-7 w-full items-center rounded px-3 text-left transition-colors hover:bg-hover"
+                  onClick={() => {
+                    const session = sessionsRef.current.find((item) => item.uid === menu.uid)
+                    session?.term.clear()
+                    session?.term.focus()
+                    setMenu(null)
+                  }}
+                >
+                  清除
+                </button>
+                <button
+                  type="button"
+                  className="flex h-7 w-full items-center rounded px-3 text-left transition-colors hover:bg-hover"
+                  onClick={() => {
+                    closeSession(menu.uid)
+                    setMenu(null)
+                  }}
+                >
+                  终止终端
+                </button>
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
     </section>
   )
 })

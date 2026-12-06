@@ -5,23 +5,16 @@ import {
   dialog,
   ipcMain,
   Menu,
+  webContents,
   type MessageBoxOptions,
   type OpenDialogOptions
 } from 'electron'
 import { promises as fs } from 'fs'
 import type { FileHandle } from 'fs/promises'
-import { homedir } from 'os'
 import { basename, isAbsolute, join, relative, sep } from 'path'
-import * as pty from 'node-pty'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
-import {
-  closeDatabase,
-  getFileSettings,
-  getTerminalSettings,
-  initDatabase,
-  registerDatabaseHandlers
-} from './db'
+import { closeDatabase, getFileSettings, initDatabase, registerDatabaseHandlers } from './db'
 import { abortAllAiRuns, registerAiHandlers } from './ai'
 import { registerAppHandlers } from './app'
 import { registerBrowserHandlers } from './browser/ipc'
@@ -39,7 +32,6 @@ import { disposeAllGitStatusMonitors, registerGitStatusHandlers } from './git'
 import { disposeMcp, initMcp } from './mcp'
 import { registerMemoryHandlers } from './memory/ipc'
 import { registerThemeHandlers } from './theme'
-import { detectPowerShell, probePowerShellVersion } from './powershell'
 import { FILES_CHANNELS } from '../shared/files/events'
 import {
   DEFAULT_FILE_SETTINGS,
@@ -55,13 +47,9 @@ import type {
   SearchOptions,
   SearchResult
 } from '../shared/files/types'
-import { TERMINAL_CHANNELS } from '../shared/terminal/events'
-import type {
-  TerminalCreateResult,
-  TerminalDataEvent,
-  TerminalExitEvent,
-  TerminalShellInfo
-} from '../shared/terminal/types'
+import { registerTerminalHandlers } from './terminal/handlers'
+import { describeShell, resolveInteractiveShell } from './terminal/shell'
+import { terminalService } from './terminal/service'
 import { WINDOW_CHANNELS } from '../shared/window/events'
 import { BROWSER_CHANNELS } from '../shared/browser/events'
 
@@ -486,151 +474,6 @@ function registerFileSystemHandlers(): void {
   )
 }
 
-/** 终端会话：pty 进程实例及其所属窗口（webContents.id） */
-interface TerminalSession {
-  process: pty.IPty
-  windowId: number
-}
-
-// 活动终端会话表（id 单调递增；窗口销毁或应用退出时回收其全部会话，避免孤儿 shell）
-const terminalSessions = new Map<number, TerminalSession>()
-let nextTerminalId = 1
-
-/** 按平台选择交互式 shell：Windows 上配置了 PowerShell 7 就用 pwsh，否则回退 5.1 */
-function resolveShell(): { file: string; args: string[] } {
-  if (process.platform === 'win32') {
-    const { powershellPath } = getTerminalSettings()
-    return { file: detectPowerShell(powershellPath), args: ['-NoLogo'] }
-  }
-  return { file: process.env.SHELL || '/bin/bash', args: [] }
-}
-
-/** shell 版本探测结果按可执行文件缓存：同一路径只跑一次进程 */
-const shellVersionCache = new Map<string, Promise<string | null>>()
-
-/**
- * 取 shell 的名称与版本，供终端页签显示。
- * 探测失败只影响页签文案，不影响终端本身。
- */
-async function describeShell(file: string): Promise<TerminalShellInfo> {
-  const name = basename(file).replace(/\.exe$/i, '')
-  if (process.platform !== 'win32') {
-    // 非 Windows 的 shell 版本对用户没有意义，页签只显示名称
-    return { name, version: null }
-  }
-  return { name, version: await powerShellVersion(file) }
-}
-
-/** 跑一次 `$PSVersionTable` 取版本；并发调用共享同一个 Promise */
-function powerShellVersion(file: string): Promise<string | null> {
-  const cached = shellVersionCache.get(file)
-  if (cached !== undefined) {
-    return cached
-  }
-  // 探测失败只影响页签文案，不向调用方抛错
-  const pending = probePowerShellVersion(file).catch(() => null)
-  shellVersionCache.set(file, pending)
-  return pending
-}
-
-/** 结束某个窗口创建的全部终端会话 */
-function disposeWindowTerminals(windowId: number): void {
-  for (const [id, session] of terminalSessions) {
-    if (session.windowId === windowId) {
-      session.process.kill()
-      terminalSessions.delete(id)
-    }
-  }
-}
-
-/** 向渲染进程提供终端能力：创建/写入/调整/销毁 pty 会话，并转发输出与退出事件 */
-function registerTerminalHandlers(): void {
-  // 每个窗口只注册一次 destroyed 监听（会话表按窗口 id 归属）
-  const watchedWindowIds = new Set<number>()
-
-  ipcMain.handle(
-    TERMINAL_CHANNELS.create,
-    async (
-      event,
-      cwd: string | null,
-      cols: number,
-      rows: number
-    ): Promise<TerminalCreateResult> => {
-      if (
-        (cwd !== null && typeof cwd !== 'string') ||
-        typeof cols !== 'number' ||
-        typeof rows !== 'number'
-      ) {
-        throw new Error('参数无效')
-      }
-      const { file, args } = resolveShell()
-      const id = nextTerminalId
-      nextTerminalId += 1
-      const proc = pty.spawn(file, args, {
-        name: 'xterm-256color',
-        cols: Math.max(1, Math.floor(cols)),
-        rows: Math.max(1, Math.floor(rows)),
-        cwd: cwd ?? homedir(),
-        env: process.env
-      })
-      const sender = event.sender
-      terminalSessions.set(id, { process: proc, windowId: sender.id })
-      if (!watchedWindowIds.has(sender.id)) {
-        watchedWindowIds.add(sender.id)
-        sender.once('destroyed', () => {
-          watchedWindowIds.delete(sender.id)
-          disposeWindowTerminals(sender.id)
-        })
-      }
-      proc.onData((data) => {
-        if (sender.isDestroyed()) {
-          return
-        }
-        const payload: TerminalDataEvent = { id, data }
-        sender.send(TERMINAL_CHANNELS.data, payload)
-      })
-      proc.onExit(({ exitCode }) => {
-        terminalSessions.delete(id)
-        if (sender.isDestroyed()) {
-          return
-        }
-        const payload: TerminalExitEvent = { id, exitCode }
-        sender.send(TERMINAL_CHANNELS.exit, payload)
-      })
-      // 版本探测放在 spawn 之后：终端先起来，页签文字随后补上
-      return { id, shell: await describeShell(file) }
-    }
-  )
-
-  // 缺少会话的写入/调整（如销毁竞态）静默忽略，不打断渲染进程
-  ipcMain.on(TERMINAL_CHANNELS.write, (_event, id: number, data: string): void => {
-    if (typeof id !== 'number' || typeof data !== 'string') {
-      return
-    }
-    terminalSessions.get(id)?.process.write(data)
-  })
-
-  ipcMain.on(TERMINAL_CHANNELS.resize, (_event, id: number, cols: number, rows: number): void => {
-    if (typeof id !== 'number' || typeof cols !== 'number' || typeof rows !== 'number') {
-      return
-    }
-    const session = terminalSessions.get(id)
-    if (!session || cols < 1 || rows < 1) {
-      return
-    }
-    session.process.resize(Math.floor(cols), Math.floor(rows))
-  })
-
-  ipcMain.handle(TERMINAL_CHANNELS.dispose, (_event, id: number): void => {
-    const session = terminalSessions.get(id)
-    if (!session) {
-      return
-    }
-    terminalSessions.delete(id)
-    session.process.kill()
-  })
-}
-
 /** 向渲染进程提供无边框窗口的控制能力：最小化、最大化/还原、关闭，并回查最大化状态 */
 function registerWindowHandlers(): void {
   // 控制类操作无需回执，走单向 send；目标窗口从事件发送者反查，天然隔离多窗口
@@ -687,6 +530,10 @@ function createWindow(): void {
     mainWindow.show()
   })
 
+  // AI 常驻终端默认挂在这个窗口上：工具打开终端时把页签事件推给它
+  const windowId = mainWindow.webContents.id
+  terminalService.bindWindow(windowId)
+
   // AI 浏览器以 WebContentsView 的形式挂在主窗口上，由渲染进程上报页签位置；
   // 主窗口关闭时一并销毁，否则隐藏页面会挡住 window-all-closed，应用退不干净。
   browserManager.attachWindow(mainWindow)
@@ -705,6 +552,7 @@ function createWindow(): void {
   mainWindow.on('closed', () => {
     browserManager.setNotifier(null)
     browserManager.disposeAll()
+    terminalService.disposeWindow(windowId)
   })
 
   // 无边框窗口的标题栏按钮需要跟随最大化/还原切换图标，状态变化时主动推送给渲染进程
@@ -749,7 +597,15 @@ app.whenReady().then(() => {
   registerFileStreamHandlers()
   // 写入流：超大文本按块保存到临时文件，完成后原子替换目标
   registerFileWriteHandlers()
-  registerTerminalHandlers()
+  // 终端：pty 会话由 terminalService 统一持有，用户终端与 AI 常驻终端共用同一套事件
+  terminalService.configure({
+    spawnShell: resolveInteractiveShell,
+    describeShell,
+    notify: (windowId, channel, payload) => {
+      webContents.fromId(windowId)?.send(channel, payload)
+    }
+  })
+  registerTerminalHandlers(terminalService)
   registerWindowHandlers()
   // AI 浏览器页签：渲染进程上报原生页面位置、控制前进后退与关闭
   registerBrowserHandlers()
@@ -824,10 +680,7 @@ app.on('before-quit', () => {
   disposeAllFileWrites()
   disposeAllDirectoryWatchers()
   disposeAllGitStatusMonitors()
-  for (const session of terminalSessions.values()) {
-    session.process.kill()
-  }
-  terminalSessions.clear()
+  terminalService.disposeAll()
   closeDatabase()
 })
 

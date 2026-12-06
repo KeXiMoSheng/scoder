@@ -17,6 +17,7 @@ frontend/.question-smoke/
 frontend/.compaction-smoke/
 frontend/.browser-smoke/
 frontend/.memory-smoke/
+frontend/.terminal-smoke/
 
 # 环境变量与本地配置（保留 *.example 模板）
 .env

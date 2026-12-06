@@ -35,7 +35,12 @@ import type { McpProbeResult, McpServerConfig, McpServerInput, McpServerView } f
 import type { MemoryEntry, MemoryFilter, MemoryInput } from './memory/types'
 import type { MemoryRuntimeSettings } from './memory/settings'
 import type { TerminalSettings } from './terminal/settings'
-import type { TerminalCreateResult, TerminalDataEvent, TerminalExitEvent } from './terminal/types'
+import type {
+  TerminalCreateResult,
+  TerminalDataEvent,
+  TerminalExitEvent,
+  TerminalOpenedEvent
+} from './terminal/types'
 import type { ImportedTheme, ThemeImportResult } from './theme/types'
 import type {
   DirtyCloseChoice,
@@ -135,6 +140,10 @@ export interface ScoderAPI {
   onTerminalData: (callback: (event: TerminalDataEvent) => void) => () => void
   /** 订阅终端退出事件；返回取消订阅函数 */
   onTerminalExit: (callback: (event: TerminalExitEvent) => void) => () => void
+  /** 订阅主进程打开的终端会话（AI 常驻终端）；返回取消订阅函数 */
+  onTerminalOpened: (callback: (event: TerminalOpenedEvent) => void) => () => void
+  /** 读取当前窗口仍然存活的终端会话（界面重载后恢复页签） */
+  listTerminals: () => Promise<TerminalOpenedEvent[]>
   /** 读取终端设置（PowerShell 7 路径；空字符串表示使用系统自带 5.1） */
   getTerminalSettings: () => Promise<TerminalSettings>
   /** 保存终端设置；路径非法时整份拒绝并抛错 */

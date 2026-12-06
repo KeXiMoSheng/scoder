@@ -12,7 +12,8 @@ scoder（全称 **Super Coder**）是一款本地运行的 AI 编码桌面应用
 - 兼容 OpenAI `chat/completions` 协议，流式输出，可接入任意 OpenAI 兼容服务或本地模型
 - 思考过程：服务商把推理内容与正文分开返回时（DeepSeek 的 `reasoning_content`、部分网关的 `reasoning`），对话里出现一行「思考」，与工具调用行同高同款；点击整行展开完整推理，流式期间收起行跟随最新一行并显示流光。思考随会话日志保存，重开会话按原顺序回放；带工具的 DeepSeek 请求会把历史 `reasoning_content` 原样回传，其它服务商不发送该字段
 - 模型配置可增删改，支持从远程 `/models` 接口一键导入；导入时记录每个模型实际提供的上下文窗口档位（`context_windows`）、思考深度档位（`reasoning_efforts`）与消耗倍率（`credits`），选择器与设置页只列该模型的档位，倍率随摘要展示（如 `x0.69 1M · high`）。导入后当前档位默认取列表的第一个；没有 `context_windows` 时按默认档位 300k / 600k / 1M（取第一个 300k），没有 `reasoning_efforts` 时按默认档位 low / high / max（取第一个 low）；两组档位都可以在设置页编辑，英文逗号分隔
-- 内置工具调用：`read` / `read_image` / `list` / `glob` / `grep` / `bash` / `write` / `edit` / `ask_user_question` / `todo_write` / `memory_write` / `memory_search` / `memory_forget` / `browser_open` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_screenshot` / `browser_close`
+- 内置工具调用：`read` / `read_image` / `list` / `glob` / `grep` / `bash` / `write` / `edit` / `ask_user_question` / `todo_write` / `terminal_open` / `terminal_run` / `terminal_read` / `terminal_write` / `terminal_interrupt` / `terminal_close` / `terminal_list` / `memory_write` / `memory_search` / `memory_forget` / `browser_open` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_screenshot` / `browser_close`
+- 常驻终端：AI 可以用 `terminal_open` 在底部命令行面板里打开一个常驻 shell，再用 `terminal_run` 执行命令。完成信号由 shell 在提示符前输出的不可见标记提供，等待本身不设超时，`cd`、环境变量与启动的进程都会保留；起 dev server 时传 `wait=false`，接着用 `terminal_read`（可等待新输出）读取启动日志；服务退出时结束状态与退出码会自动更新。`terminal_write` 用于 REPL / 确认提示，`terminal_interrupt` 发 Ctrl+C，`terminal_close` 结束终端。终端就在用户点击右上角终端按钮打开的命令行面板里，页签名是 **scoder agent**，用户可以随时接管；面板里按 Ctrl+C 与工具中断等价
 - 主动询问：模型不清楚需求、需要在几个方案里取舍，或即将做不可逆的改动时，调用 `ask_user_question` 提出带选项的问题（支持多问题、多选与自由输入）；多个问题用分页逐题切换，不把整组问题平铺出来，等待回答、已停止和已回答之后都可以翻页回看，本轮暂停并等待用户回答后再继续；问题与回答随工具卡片进入会话日志，重开会话时按原样回放
 
 - 识图：`read_image` 把工作区里的 PNG / JPEG / WebP / GIF 直接交给视觉模型查看（不是文字描述）。单张源文件上限 20 MB；超过 2048 px 的长边或 4 MB 的编码体积会自动缩小/重编码（PNG、JPEG 可本地缩放，WebP / GIF 超限时提示转格式）。图片按内容寻址存在 `userData/ai-images`，会话日志只记引用，历史重放时图片与当初完全一致
@@ -20,7 +21,7 @@ scoder（全称 **Super Coder**）是一款本地运行的 AI 编码桌面应用
 - 内置浏览器：标题栏「打开浏览器」（地球图标）随时打开一个手动浏览页签，地址栏输入地址即可访问 http/https 页面；它和 AI 打开页面共用同一套页签管理（前进 / 后退 / 刷新 / 在系统浏览器中打开），页签关闭、切换项目或应用退出时销毁，重复点击只是切回同一个页签
 - 剪切板贴图：输入框里 `Ctrl/Cmd+V` 直接粘贴截图或复制的图片（一条消息最多 6 张、单张 20 MB）。粘贴的图片与文件、目录、选中行走**同一种文件行标签**，悬停可移除；粘贴时图片就已入库，因此**草稿和消息里的图片标签都能点开**，在编辑器里以图片预览打开（页签显示原始文件名）。只发图片、不写文字也可以；纯文本粘贴保持原样
 - 图片仅在模型支持图片输入时发送：能力由 `src/main/ai/capabilities.ts` 统一解析，文本模型看不到 `read_image`，历史里的图片也不会被回放
-- 文件读写工具限制在当前工作区内，写操作遵循“先读后改”；`bash` 固定工作目录并限制超时与输出上限
+- 文件读写工具限制在当前工作区内，写操作遵循“先读后改”；`bash` 固定工作目录并限制超时与输出上限，需要长期运行的进程改走常驻终端（`terminal_*`）
 - 多会话：以 JSONL 持久化，支持标签页、历史列表、自动生成标题、单条 / 批量导出；历史列表可按标题检索（trim + 小写后整串连续包含，与模型检索同一口径），勾选后一键批量删除（只弹一次确认框，正在执行的会话自动跳过）
 - 上下文压缩：已用上下文接近窗口上限时，下一轮开始前自动把较早的轮次折叠成一份结构化摘要（默认保留最近两轮原文）；用量达到 50% 后，也可以点上下文用量面板里的「压缩当前会话」手动触发。原文完整保留在会话日志里、界面照旧可以回看，模型之后只读摘要及其后的消息；压缩完成时先显示带「约」的估算用量，下一次模型调用返回真实 usage 后自动改回真实计数
 - 上下文用量展示；单段步数用满后自动续接，连续重复调用会提醒直至中止；可随时中断本轮
@@ -72,6 +73,10 @@ scoder（全称 **Super Coder**）是一款本地运行的 AI 编码桌面应用
 ### 集成终端
 
 - 基于 node-pty + xterm.js 的终端面板，支持多页签与尺寸自适应
+- AI 打开的常驻终端以页签形式出现在同一面板里，页签名是 **scoder agent**，输出实时可见；用户可以直接在页签里输入，关闭页签即结束该终端与其中所有进程
+- AI 命令的完成信号来自 shell 提示符前注入的不可见 OSC 标记：终端的命令、输出与新提示符里都不会出现 `__SCODER_TERM_…` 之类的协议文本；命令回显、颜色转义与提示符在回灌模型前被清理
+- 终端页签与终端内容都支持右键菜单：复制、选择全部、粘贴、清除、终止终端
+- 界面重载后，主进程里仍在运行的终端会重新挂回页签；每个 AI 对话只复用自己打开的终端，两个对话不会互抢输出
 - Windows 下设置页会自动探测 PowerShell 7 并预填 `pwsh.exe` 路径；未保存路径时回退系统自带 5.1
 - 终端复制 / 粘贴统一使用 `Ctrl+Shift+C` / `Ctrl+Shift+V`（macOS 为 `Cmd+Shift+C` / `Cmd+Shift+V`）
 
@@ -194,6 +199,7 @@ npm run lint        # ESLint
 npm run format      # Prettier 格式化
 npm run test:image  # 图片格式识别冒烟测试（纯函数，不需要 Electron）
 npm run test:compaction # 会话压缩冒烟测试（边界选择、摘要重放、压缩标记）
+npm run test:terminal # 常驻终端冒烟测试（真实 bash pty：不可见完成标记、后台服务、中断、交互式程序）
 npm run test:browser # 浏览器代理冒烟测试（Electron WebContentsView；Linux 下自动使用 ozone headless）
 ```
 

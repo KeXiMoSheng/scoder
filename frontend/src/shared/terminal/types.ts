@@ -14,6 +14,11 @@ export interface TerminalExitEvent {
   id: number
   /** 进程退出码 */
   exitCode: number
+  /**
+   * 会话是被主动关闭的（AI 的 terminal_close 或面板里的关闭按钮），
+   * 渲染进程据此直接移除页签，而不是保留一个显示退出码的死页签。
+   */
+  closed?: boolean
 }
 
 /** 终端会话实际启动的 shell：页签据此显示名称与版本 */
@@ -28,4 +33,22 @@ export interface TerminalShellInfo {
 export interface TerminalCreateResult {
   id: number
   shell: TerminalShellInfo
+}
+
+/** 终端会话的归属：用户自己新建的，还是 AI 工具打开的 */
+export type TerminalOwner = 'user' | 'ai'
+
+/**
+ * 主进程主动打开的终端会话（AI 常驻终端）。
+ * 渲染进程收到后把它挂到命令行面板里，让用户能看到并接管 AI 正在操作的那个 shell。
+ */
+export interface TerminalOpenedEvent {
+  /** 会话 id（与 createTerminal 的返回值同一套编号） */
+  id: number
+  /** 启动目录（绝对路径） */
+  cwd: string
+  /** 实际启动的 shell */
+  shell: TerminalShellInfo
+  /** 打开者：AI 工具打开的会话会带 'ai'，页签据此标注 */
+  owner: TerminalOwner
 }
