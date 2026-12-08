@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from '../../lib/markdown'
 import { monaco } from '../../lib/monaco'
 import { getActiveThemeId } from '../../lib/theme'
 import { isAbsolutePath, joinPath, normalizePath, pathSeparator } from '../../lib/filePath'
 import { cn } from '../../lib/utils'
+import ImageLightbox from '../ImageLightbox'
 import type { MarkdownPreviewProps } from './types'
 
 /** 已注册的语言 id：未注册的代码块保持纯文本，避免着色器产出空内容 */
@@ -208,10 +209,22 @@ export default function MarkdownPreview({
   workspaceRoot,
   onOpenFile,
   variant = 'document',
-  className
+  className,
+  onScrollContainer
 }: MarkdownPreviewProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
+  // 滚动容器同时供组件内部（着色、链接校验）与调用方（分栏滚动同步）使用；
+  // onScrollContainer 由调用方给出，不直接写别人传进来的 ref
+  const setContainer = useCallback(
+    (element: HTMLDivElement | null): void => {
+      containerRef.current = element
+      onScrollContainer?.(element)
+    },
+    [onScrollContainer]
+  )
   const themeId = useActiveThemeId()
+  // 点开的正文图片：有值时覆盖整个窗口展示可缩放的查看器
+  const [zoomedImage, setZoomedImage] = useState<{ src: string; alt: string } | null>(null)
   // 只有提供了打开回调才把路径标记为可点击，避免无导航能力时出现误导性样式
   const fileLinks = onOpenFile !== undefined
   const html = useMemo(
@@ -315,6 +328,16 @@ export default function MarkdownPreview({
       copyCodeBlock(copyButton)
       return
     }
+    // 正文图片先放大查看；包在链接里的图片仍按链接语义处理（如徽章指向主页）
+    const image = target.closest('img')
+    if (image instanceof HTMLImageElement && target.closest('a') === null) {
+      const src = image.getAttribute('src') ?? ''
+      if (src !== '') {
+        event.preventDefault()
+        setZoomedImage({ src, alt: image.alt })
+        return
+      }
+    }
     const fileLink = target.closest<HTMLElement>('[data-md-file]')
     if (fileLink) {
       event.preventDefault()
@@ -348,26 +371,35 @@ export default function MarkdownPreview({
   }
 
   return (
-    <div
-      ref={containerRef}
-      className={cn(
-        'markdown-body overflow-auto bg-base',
-        variant === 'message' ? 'px-3 py-2' : 'px-8 py-6',
-        className
-      )}
-      onClick={handleClick}
-      onKeyDown={handleKeyDown}
-    >
-      {/* key 随主题变化重建 DOM：着色结果依赖当前主题的 token 配色 */}
+    <>
       <div
-        key={themeId}
+        ref={setContainer}
         className={cn(
-          'markdown-content',
-          variant === 'message' ? 'text-[13px]' : 'mx-auto max-w-[880px]'
+          'markdown-body overflow-auto bg-base',
+          variant === 'message' ? 'px-3 py-2' : 'px-8 py-6',
+          className
         )}
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
-    </div>
+        onClick={handleClick}
+        onKeyDown={handleKeyDown}
+      >
+        {/* key 随主题变化重建 DOM：着色结果依赖当前主题的 token 配色 */}
+        <div
+          key={themeId}
+          className={cn(
+            'markdown-content',
+            variant === 'message' ? 'text-[13px]' : 'mx-auto max-w-[880px]'
+          )}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      </div>
+      {zoomedImage !== null ? (
+        <ImageLightbox
+          src={zoomedImage.src}
+          alt={zoomedImage.alt}
+          onClose={() => setZoomedImage(null)}
+        />
+      ) : null}
+    </>
   )
 }
 // AI 输出接入方式：<MarkdownPreview content={assistantText} variant="message" />

@@ -320,6 +320,13 @@ body.is-resizing-row * {
 .markdown-content img {
   max-width: 100%;
   border-radius: 4px;
+  /* 点击图片打开可缩放的查看器（见 MarkdownPreview / ImageLightbox） */
+  cursor: zoom-in;
+}
+
+/* 包在链接里的图片仍按链接语义点击，不显示放大光标 */
+.markdown-content a img {
+  cursor: pointer;
 }
 
 .markdown-content table {

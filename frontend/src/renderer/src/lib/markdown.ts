@@ -159,6 +159,22 @@ function parseLinkTarget(raw: string): FileTarget | null {
 const md = new MarkdownIt({ html: false, linkify: true })
 
 /**
+ * 分栏滚动同步用的源码行锚点：markdown-it 的块级 token 带有 map（0 起的行号区间），
+ * 把起始行写到渲染后的元素上，预览侧即可按「编辑器顶行 ↔ 元素位置」换算滚动位置。
+ * 只标记开标签与自闭合标签（nesting 不为 -1）：闭合标签没有 map，行内 token 也没有。
+ * 不用 data-md-line：那个属性已经被文件跳转（行号后缀）占用。
+ */
+const defaultRenderToken = md.renderer.renderToken.bind(md.renderer)
+
+md.renderer.renderToken = (tokens, idx, options) => {
+  const token = tokens[idx]
+  if (token.map !== null && token.nesting !== -1) {
+    token.attrSet('data-md-source-line', String(token.map[0] + 1))
+  }
+  return defaultRenderToken(tokens, idx, options)
+}
+
+/**
  * 工具条图标：Markdown 渲染结果是 HTML 字符串，无法直接挂载 React 组件，
  * 因此在模块初始化时把 lucide 图标渲染成静态 SVG 字符串嵌入；
  * 颜色由 stroke="currentColor" 继承按钮文字色，尺寸由 main.css 的 .md-icon 规则控制。
@@ -184,8 +200,10 @@ md.renderer.rules.fence = (tokens, idx) => {
   const language = resolveMarkdownLanguage(token.info)
   const languageAttr = language ? ` data-lang="${md.utils.escapeHtml(language)}"` : ''
   const label = language && language !== 'plaintext' ? language : 'text'
+  // 行锚点由 fence 自己拼 HTML，不经过 renderToken，需要在这里补上
+  const lineAttr = token.map === null ? '' : ` data-md-source-line="${token.map[0] + 1}"`
   return (
-    '<div class="md-code-block">' +
+    `<div class="md-code-block"${lineAttr}>` +
     '<div class="md-code-bar">' +
     '<button type="button" class="md-code-lang" data-md-code-toggle aria-expanded="true" ' +
     `title="收起代码块"><span>${md.utils.escapeHtml(label)}</span>${CHEVRON_ICON}</button>` +

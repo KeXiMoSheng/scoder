@@ -21,4 +21,9 @@ export interface MarkdownPreviewProps {
   variant?: 'document' | 'message'
   /** 追加到滚动容器上的类名（尺寸、边框由调用方控制） */
   className?: string
+  /**
+   * 预览滚动容器挂载/卸载时回调（null 表示卸载）。
+   * 分栏视图据此拿到容器，与编辑器按源码行同步滚动。
+   */
+  onScrollContainer?: (container: HTMLDivElement | null) => void
 }

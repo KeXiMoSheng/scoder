@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '../../lib/utils'
+import ImageZoom from '../ImageZoom'
 import type { SvgPreviewProps } from './types'
 
 /**
@@ -36,24 +37,19 @@ export default function SvgPreview({ content, className }: SvgPreviewProps): Rea
   const blank = content.trim() === ''
 
   return (
-    <div
-      className={cn(
-        'flex min-h-0 items-center justify-center overflow-auto bg-base p-6',
-        className
-      )}
-    >
+    <div className={cn('flex min-h-0 flex-1 flex-col bg-base', className)}>
       {blank ? null : failedUrl === url ? (
-        <p className="m-0 max-w-[420px] text-center leading-[1.6] text-dim">
+        <p className="m-auto max-w-[420px] p-6 text-center leading-[1.6] text-dim">
           SVG 解析失败，请检查标签是否闭合或语法是否正确
         </p>
       ) : (
-        // 默认按 SVG 声明的原始尺寸显示，只在超出预览区时才等比缩小
-        <img
+        // 与图片预览共用可缩放的查看器：默认按 SVG 声明的原始尺寸适应窗口，
+        // 滚轮/工具栏放大、拖动平移、双击复位
+        <ImageZoom
           src={url}
           alt="SVG 预览"
-          draggable={false}
-          className="max-h-full max-w-full object-contain"
           onError={() => setFailedUrl(url)}
+          className="min-h-0 flex-1"
         />
       )}
     </div>

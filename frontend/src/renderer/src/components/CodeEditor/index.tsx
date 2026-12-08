@@ -6,6 +6,7 @@ import { appendModelText, LineEndingNormalizer } from '../../lib/fileStream'
 import { dirname, isAtOrUnder } from '../../lib/filePath'
 import { getActiveThemeId } from '../../lib/theme'
 import { cn } from '../../lib/utils'
+import { useMarkdownScrollSync } from '../../hooks/useMarkdownScrollSync'
 import { useModelText } from '../../hooks/useModelText'
 import { megabytesToBytes } from '@shared/files/settings'
 import type { EncodingCandidate, TextEncodingId } from '@shared/files/encoding'
@@ -1187,6 +1188,18 @@ export default function CodeEditor({
   // 读取失败时保留编辑器可见，否则错误提示会随预览一起被隐藏
   const editorHidden = previewVisible && viewMode === 'preview' && !errorMessage
 
+  // 分栏滚动同步：预览根节点既是滚动容器也是锚点来源（见 lib/markdown.ts 的 data-md-source-line）
+  const previewScrollRef = useRef<HTMLDivElement | null>(null)
+  const setPreviewScrollContainer = useCallback((container: HTMLDivElement | null): void => {
+    previewScrollRef.current = container
+  }, [])
+  useMarkdownScrollSync({
+    editor: editorRef,
+    preview: previewScrollRef,
+    enabled: previewVisible && viewMode === 'split' && errorMessage === null,
+    revision: previewText
+  })
+
   return (
     // min-w-0 不可省略：本组件是编辑器列里的一个 flex 子项，默认 min-width:auto
     // 会取内容的 min-content 宽度（预览正文里最宽的代码行/表格可达 800px），
@@ -1317,6 +1330,7 @@ export default function CodeEditor({
                   basePath={file ? dirname(file.path) : undefined}
                   workspaceRoot={workspaceRoot}
                   onOpenFile={onOpenFile}
+                  onScrollContainer={setPreviewScrollContainer}
                   className="min-h-0 flex-1"
                 />
               )}
