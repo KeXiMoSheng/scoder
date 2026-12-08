@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import type { JsonValue } from '../../../shared/ai/types'
 import { getTerminalSettings } from '../../db'
 import { detectPowerShell } from '../../powershell'
+import { stripAnsi } from '../../terminal/output'
 import type { ToolDefinition } from './registry'
 import { optionalInteger, optionalString, requireString } from './registry'
 
@@ -363,12 +364,6 @@ function formatOutput(run: ShellRun): string {
     parts.push(`[exit code: ${run.code ?? 'null'}]`)
   }
   return parts.join('\n\n')
-}
-
-/** 去掉常见的 ANSI 颜色/光标转义，界面与模型都只看纯文本 */
-function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex -- ANSI 转义本来就带控制字符
-  return text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
 }
 
 /** PowerShell 的 CLIXML 噪音：stderr 被重定向时 progress/error 流会被序列化 */

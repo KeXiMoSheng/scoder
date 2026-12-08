@@ -10,7 +10,8 @@ import {
   agentPromptCommand,
   cleanCommandOutput,
   cleanTerminalText,
-  findPromptMarker
+  findPromptMarker,
+  stripAnsi
 } from '../src/main/terminal/output'
 import { TERMINAL_CHANNELS } from '../src/shared/terminal/events'
 import { buildSystemPrompt } from '../src/main/ai/prompt'
@@ -89,6 +90,14 @@ async function main(): Promise<void> {
   assert(cleaned === 'hello', '清洗输出时去掉回显、颜色与新提示符')
   assert(!cleaned.includes('\u001b'), '清洗输出时去掉 ANSI 转义')
   assert(cleanTerminalText('a\u001b[32mb\u001b[0m\r\n') === 'ab', '增量读取同样去掉 ANSI')
+  // 模型侧只拿纯文字：颜色、光标控制、超链接、字符集切换、半截转义都不能漏
+  const ansiSoup =
+    '\u001b(B\u001b[?25l\u001b[38:5:196mred\u001b[0m' +
+    '\u001b]8;;https://example.com\u001b\\link\u001b]8;;\u001b\\\u001b[1A\u001b[K'
+  assert(stripAnsi(ansiSoup) === 'redlink', '剥离各种 ESC 序列后只剩可读文字')
+  assert(stripAnsi('a\u001b]0;半截标题') === 'a', '半截 OSC 不会漏出正文')
+  assert(stripAnsi('a\u001b[38;5;') === 'a', '结尾的半截颜色序列整段丢掉')
+  assert(stripAnsi('a\u0007\u0008b') === 'ab', '孤立的控制字符一并清掉')
 
   // 提示词与工具描述：模型要知道长任务该走终端
   const prompt = buildSystemPrompt('/workspace/demo')
@@ -119,6 +128,21 @@ async function main(): Promise<void> {
   assert(failed.exitCode === 1, '前台命令返回真实退出码')
   assert(failed.output.includes('hello'), '前台命令返回输出')
   assert(!failed.output.includes('\u001b]1337;Scoder;'), '前台命令输出里没有完成标记')
+
+  // 面板与模型的出口不同：面板拿原始输出（xterm 解释颜色），模型只拿文字
+  const colored = await svc.runCommand(created.id, "printf '\\033[31mred\\033[0m\\n'", {
+    background: false,
+    signal: controller.signal
+  })
+  assert(colored.output === 'red', '模型侧输出里没有颜色转义')
+  const panelChunks = events
+    .filter((event) => event.channel === TERMINAL_CHANNELS.data)
+    .map((event) => (event.payload as { data?: unknown }).data)
+    .filter((data): data is string => typeof data === 'string')
+  assert(
+    panelChunks.some((data) => data.includes('\u001b[31m')),
+    '推给终端面板的输出保留颜色转义'
+  )
 
   const server = await svc.runCommand(created.id, "printf 'server ready\\n'; sleep 5", {
     background: true,

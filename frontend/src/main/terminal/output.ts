@@ -15,19 +15,48 @@
  * 本文件不依赖 Electron / node-pty，供主进程与冒烟测试共用。
  */
 
-/** 普通 CSI 转义（颜色、光标移动等） */
+/**
+ * 普通 CSI 转义（颜色、光标移动等）：
+ * 参数字节 0x30–0x3F（含 `?` / `>` / `=` 私有前缀、`38;5;n` 与 `38:2::…` 的扩展颜色）、
+ * 中间字节 0x20–0x2F、终止字节 0x40–0x7E。
+ */
 // eslint-disable-next-line no-control-regex -- ANSI 转义本来就带控制字符
-const CSI_SEQUENCE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g
-/** OSC 转义（设置标题、超链接、完成标记等），以 BEL 或 ST 结束 */
+const CSI_SEQUENCE = /\u001b\[[0-?]*[ -/]*[@-~]/g
+/**
+ * OSC 转义（设置标题、超链接、完成标记等），以 BEL 或 ST 结束。
+ * 正文里排除 ESC，ST（ESC \）才不会连同后面的内容被一起吞掉；
+ * 没等到终止符时匹配到文本末尾，半截转义整体丢弃。
+ */
 // eslint-disable-next-line no-control-regex -- OSC 转义同样带控制字符
-const OSC_SEQUENCE = /\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g
+const OSC_SEQUENCE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g
+/**
+ * 其余 ESC 序列：ESC 后跟若干中间字节（0x20–0x2F）与一个终止字节（0x30–0x7E）。
+ * 覆盖字符集选择 ESC(B、键盘模式 ESC= / ESC>、保存/恢复光标 ESC7 / ESC8 等。
+ */
+// eslint-disable-next-line no-control-regex -- 同样是 ESC 开头的控制序列
+const ESC_SEQUENCE = /\u001b[ -/]*[0-~]/g
+/**
+ * 被切断的转义：读到半截时 ESC 后面只剩参数字节（如 `ESC[38;5;`）。
+ * 只丢这段结尾，不碰它后面的正文，避免把正常内容当成转义吃掉。
+ */
+// eslint-disable-next-line no-control-regex -- 同样是 ESC 开头的残片
+const TRUNCATED_ESCAPE = /\u001b\[?[0-?]*[ -/]*$/
+/** 终端不显示的控制字符：BEL、退格、垂直制表等（\t、\n、\r 保留给换行归一化） */
+// eslint-disable-next-line no-control-regex -- 这里就是要去掉控制字符
+const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g
 
 /**
- * 去掉 ANSI 转义，只保留可读文本。
- * 交互式 shell 默认带颜色与光标控制，直接回灌给模型全是噪声。
+ * 去掉 ANSI 转义与控制字符，只保留可读文本。
+ * 交互式 shell 默认带颜色、光标控制与进度条刷新，直接回灌给模型全是噪声；
+ * 终端面板展示的是原始输出（由 xterm 解释颜色），只有模型侧走这里清洗。
  */
 export function stripAnsi(text: string): string {
-  return text.replace(OSC_SEQUENCE, '').replace(CSI_SEQUENCE, '')
+  return text
+    .replace(OSC_SEQUENCE, '')
+    .replace(CSI_SEQUENCE, '')
+    .replace(TRUNCATED_ESCAPE, '')
+    .replace(ESC_SEQUENCE, '')
+    .replace(CONTROL_CHARS, '')
 }
 
 /**

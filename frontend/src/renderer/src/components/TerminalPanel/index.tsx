@@ -20,35 +20,6 @@ function buildTerminalTheme(): ITheme {
   }
 }
 
-/** ESC 控制符：用字符码构造，避免正则字面量里的控制字符触发 no-control-regex */
-const ESC = String.fromCharCode(27)
-
-/**
- * 匹配 CSI 的 SGR 序列（颜色与字体样式，如 ESC[31m、ESC[1;32m）
- * 终端面板不展示彩色输出，统一剥离后再交给 xterm
- */
-const SGR_SEQUENCE = new RegExp(`${ESC}\\[[0-9;]*m`, 'g')
-/** 匹配结尾被截断的 CSI 序列：pty 输出可能把一条转义序列拆到多个数据块 */
-const TRUNCATED_CSI = new RegExp(`${ESC}(?:\\[[0-9;?]*)?$`)
-
-/**
- * 创建无色输出过滤器：去掉 SGR 着色序列，仅保留光标移动、清屏等控制序列。
- * 末尾不完整的序列先缓冲，与下一个数据块拼接后再处理，避免出现乱码
- */
-function createColorStripper(): (chunk: string) => string {
-  let pending = ''
-  return (chunk) => {
-    let data = pending + chunk
-    pending = ''
-    const truncated = TRUNCATED_CSI.exec(data)
-    if (truncated) {
-      pending = truncated[0]
-      data = data.slice(0, truncated.index)
-    }
-    return data.replace(SGR_SEQUENCE, '')
-  }
-}
-
 /** 按运行平台返回终端标签名：Windows 用 powershell，其余（Linux/macOS）用 bash */
 function resolveTerminalTitle(): string {
   return window.electron.process.platform === 'win32' ? 'powershell' : 'bash'
@@ -77,8 +48,6 @@ interface TerminalSessionView {
   ptyId: number | null
   /** 进程是否已经退出：退出后保留 ptyId 以便识别 AI 的关闭事件，但不再写入/缩放 */
   dead: boolean
-  /** 剥离 SGR 着色的输出过滤器（跨数据块的截断序列在其中缓冲） */
-  stripColors: (chunk: string) => string
 }
 
 /** 标签栏渲染所需的轻量元数据（xterm 实例无法放入 state，保存在 ref 中） */
@@ -251,7 +220,7 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
         return
       }
       session.dead = true
-      session.term.write(`\r\n[进程已退出（退出码 ${exitCode}）]\r\n`)
+      session.term.write(`\r\n\x1b[90m[进程已退出（退出码 ${exitCode}）]\x1b[0m\r\n`)
     },
     [dropSessionView]
   )
@@ -294,8 +263,7 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
       fitAddon,
       container,
       ptyId: null,
-      dead: false,
-      stripColors: createColorStripper()
+      dead: false
     }
     nextUidRef.current += 1
 
@@ -375,7 +343,7 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
         const buffered = pendingDataByPtyIdRef.current.get(id)
         if (buffered) {
           pendingDataByPtyIdRef.current.delete(id)
-          session.term.write(session.stripColors(buffered.join('')))
+          session.term.write(buffered.join(''))
         }
         // 启动即退出的极罕见场景：退出事件先于回执到达
         const exit = pendingExitByPtyIdRef.current.get(id)
@@ -385,7 +353,7 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
         }
       })
       .catch((reason: unknown) => {
-        session.term.write(`终端启动失败：${extractErrorMessage(reason)}\r\n`)
+        session.term.write(`\x1b[31m终端启动失败：${extractErrorMessage(reason)}\x1b[0m\r\n`)
       })
   }, [activateSession, handlePtyExit, mountSession])
 
@@ -430,7 +398,7 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
       const buffered = pendingDataByPtyIdRef.current.get(info.id)
       if (buffered) {
         pendingDataByPtyIdRef.current.delete(info.id)
-        session.term.write(session.stripColors(buffered.join('')))
+        session.term.write(buffered.join(''))
       }
       const exit = pendingExitByPtyIdRef.current.get(info.id)
       if (exit !== undefined) {
@@ -470,7 +438,7 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
       }
       const session = sessionsRef.current.find((item) => item.ptyId === id)
       if (session) {
-        session.term.write(session.stripColors(data))
+        session.term.write(data)
         return
       }
       // 会话的 createTerminal 尚未返回：先按 pty id 缓存，认领后回放
