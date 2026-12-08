@@ -26,6 +26,7 @@ export default function AiMessageList({
   messages,
   running,
   error,
+  pendingSteers,
   emptyHint,
   cwd,
   onAnswerQuestion,
@@ -40,7 +41,7 @@ export default function AiMessageList({
     if (container && pinnedRef.current) {
       container.scrollTop = container.scrollHeight
     }
-  }, [messages, running, error])
+  }, [messages, running, error, pendingSteers])
 
   const handleScroll = (): void => {
     const container = scrollRef.current
@@ -51,7 +52,7 @@ export default function AiMessageList({
     pinnedRef.current = distance < PIN_THRESHOLD
   }
 
-  if (messages.length === 0 && !running && error === null) {
+  if (messages.length === 0 && !running && error === null && pendingSteers.length === 0) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center p-6">
         <p className="m-0 max-w-[220px] text-center leading-[1.6] text-dim">{emptyHint}</p>
@@ -145,6 +146,16 @@ export default function AiMessageList({
           正在生成…
         </p>
       ) : null}
+      {/* 与 DSH 一致：插话先以普通用户气泡排在对话末尾，送达后原地变成正式消息 */}
+      {pendingSteers.map((item) => (
+        <UserBubble
+          key={`pending-${item.requestId}`}
+          text={item.text}
+          attachments={item.attachments}
+          pending
+          onOpenFile={onOpenFile}
+        />
+      ))}
       {error ? (
         <div className="mt-1 mb-2 rounded-md border border-danger/40 bg-danger/10 px-2 py-1.5 text-[12px] leading-[1.5] break-all text-danger">
           {error}
@@ -161,15 +172,22 @@ export default function AiMessageList({
 function UserBubble({
   text,
   attachments,
+  pending,
   onOpenFile
 }: {
   text: string
   attachments?: readonly AiAttachmentView[]
+  /** 已插话、还没等到下一步送达：用同样的气泡占位，悬停说明状态 */
+  pending?: boolean
   onOpenFile: (path: string) => void
 }): React.JSX.Element {
   return (
     <div className="mb-3 flex justify-end">
-      <div className="max-w-[85%] rounded-md border border-line bg-elevated px-2.5 py-1.5">
+      <div
+        className={`max-w-[85%] rounded-md border border-line bg-elevated px-2.5 py-1.5${pending ? ' opacity-70' : ''}`}
+        title={pending ? '插话：等待下一步送达' : undefined}
+        aria-label={pending ? '插话，等待送达' : undefined}
+      >
         {text.length > 0 ? (
           <p className="m-0 text-[13px] leading-[1.6] break-words whitespace-pre-wrap text-fg">
             {text}

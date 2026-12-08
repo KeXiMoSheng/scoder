@@ -4,6 +4,8 @@ import { AI_CHANNELS } from '../shared/ai/events'
 import { AI_RUNTIME_CHANNELS, type AiRuntimeSettings } from '../shared/ai/settings'
 import type {
   AiAPI,
+  AiEnqueueRequest,
+  AiQueueAction,
   AiQuestionAnswer,
   AiStagedImageInput,
   AiEventEnvelope,
@@ -50,6 +52,9 @@ import type { DirtyCloseRequest, EditorTabsSnapshot } from '../shared/workspace/
 // AI 通道：只做转发，不在渲染进程做任何权限判断（审批与工作区边界都在主进程）
 const ai: AiAPI = {
   send: (request: AiSendRequest) => ipcRenderer.invoke(AI_CHANNELS.send, request),
+  enqueue: (request: AiEnqueueRequest) => ipcRenderer.invoke(AI_CHANNELS.enqueue, request),
+  updateQueue: (sessionId: string, requestId: string, action: AiQueueAction) =>
+    ipcRenderer.invoke(AI_CHANNELS.updateQueue, sessionId, requestId, action),
   abort: (sessionId: string) => ipcRenderer.send(AI_CHANNELS.abort, sessionId),
   stageImage: (input: AiStagedImageInput) => ipcRenderer.invoke(AI_CHANNELS.stageImage, input),
   respondApproval: (requestId: string, approved: boolean) =>

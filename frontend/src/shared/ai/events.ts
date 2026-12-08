@@ -3,6 +3,10 @@
 export const AI_CHANNELS = {
   /** 渲染进程 → 主进程：启动一轮对话（invoke，立即返回） */
   send: 'ai:send',
+  /** 渲染进程 → 主进程：在一轮对话执行期间排队或插话（invoke，只进收件箱） */
+  enqueue: 'ai:enqueue',
+  /** 渲染进程 → 主进程：修改一条排队消息（删除 / 插话发送，invoke） */
+  updateQueue: 'ai:queue:update',
   /** 渲染进程 → 主进程：中止一轮对话（单向 send） */
   abort: 'ai:abort',
   /** 渲染进程 → 主进程：把粘贴的图片先入库，拿到可打开的预览路径（invoke） */

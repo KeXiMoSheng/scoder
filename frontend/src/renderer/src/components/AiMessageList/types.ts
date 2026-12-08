@@ -1,6 +1,6 @@
 /** AiMessageList 组件的对外类型定义 */
 
-import type { AiMessageView, AiQuestionAnswer } from '@shared/ai/types'
+import type { AiMessageView, AiPendingDeliveryView, AiQuestionAnswer } from '@shared/ai/types'
 
 export interface AiMessageListProps {
   /** 按发生顺序排列的消息条目（历史 + 本轮实时） */
@@ -9,6 +9,8 @@ export interface AiMessageListProps {
   running: boolean
   /** 最近一次错误；null 表示无错误 */
   error: string | null
+  /** 已插话、等待下一步送达的消息：按 DSH 的做法直接排在对话末尾 */
+  pendingSteers: readonly AiPendingDeliveryView[]
   /** 没有任何消息时显示的提示文案 */
   emptyHint: string
   /** 当前工作区根：工具调用行里的绝对路径转成相对路径展示 */

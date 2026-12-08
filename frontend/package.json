@@ -33,6 +33,7 @@
     "test:image": "rolldown scripts/image-smoke.ts --format cjs --platform node --file .image-smoke/image.cjs && node .image-smoke/image.cjs",
     "test:question": "rolldown scripts/question-smoke.ts --format cjs --platform node --file .question-smoke/question.cjs && node .question-smoke/question.cjs",
     "test:compaction": "rolldown scripts/compaction-smoke.ts --format cjs --platform node --external electron --file .compaction-smoke/compaction.cjs && node .compaction-smoke/compaction.cjs",
+    "test:steering": "rolldown scripts/steering-smoke.ts --format cjs --platform node --external electron --file .steering-smoke/steering.cjs && node .steering-smoke/steering.cjs",
     "test:memory": "rolldown scripts/memory-smoke.ts --format cjs --platform node --file .memory-smoke/memory.cjs && node .memory-smoke/memory.cjs",
     "test:terminal": "rolldown scripts/terminal-smoke.ts --format cjs --platform node --external \"node-pty\" --file .terminal-smoke/terminal.cjs && node .terminal-smoke/terminal.cjs",
     "test:browser": "rolldown scripts/browser-smoke.ts --format cjs --platform node --external electron --file .browser-smoke/browser.cjs && node scripts/run-browser-smoke.mjs"

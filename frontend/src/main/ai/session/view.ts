@@ -53,7 +53,8 @@ export function toMessageViews(
             id: `user-${event.seq}`,
             time: event.time,
             text,
-            ...(attachments.length > 0 ? { attachments } : {})
+            ...(attachments.length > 0 ? { attachments } : {}),
+            ...(event.data.steering === true ? { steering: true as const } : {})
           })
         }
         break

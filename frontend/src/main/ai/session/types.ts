@@ -73,8 +73,12 @@ export interface SessionEventMap {
   'session/title': { title: string; auto: boolean }
   /** 一轮对话开始：cwd 与模型记在这里，同一会话换过项目也能追溯 */
   'turn/start': { turn: number; cwd: string; modelConfigId: number }
-  /** 用户输入（含将来可能的图片等块） */
-  'user/message': { content: SessionBlock[] }
+  /**
+   * 用户输入（含文本、附件与图片引用）。
+   * steering 表示这条输入是生成过程中插进来的：它落在某一轮内部，
+   * 重开会话时仍能看出这层来源，与开新一轮的普通消息区分。
+   */
+  'user/message': { content: SessionBlock[]; steering?: true }
   /** 一次模型调用开始 */
   'step/start': { turn: number; step: number }
   /**

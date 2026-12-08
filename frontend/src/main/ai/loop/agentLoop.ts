@@ -1,12 +1,17 @@
 import type { AiRuntimeSettings } from '../../../shared/ai/settings'
-import type { AiEvent, AiSendRequest, AiTurnEndReason } from '../../../shared/ai/types'
+import type {
+  AiDeliveryMode,
+  AiEvent,
+  AiSendRequest,
+  AiTurnEndReason
+} from '../../../shared/ai/types'
 import type { ModelCapabilities } from '../capabilities'
 import type { ObservationStore } from '../fs/observation'
 import type { FileSystemService } from '../fs/service'
 import type { ChangeSnapshotStore } from '../changes/snapshots'
 import { toContextUsage } from '../context'
 import { toolImageMessage, userContentWithImages } from '../images/message'
-import type { ToolImagePayload } from '../images/message'
+import type { ImageRefLoader, ToolImagePayload } from '../images/message'
 import { imageDataUrl, readToolImageBytes, readToolImageDataUrl } from '../images/store'
 import type { ToolImageRef } from '../images/types'
 import type { ChatMessage, ChatToolCall, OpenAiConfig, StreamDelta } from '../llm/openai'
@@ -17,11 +22,12 @@ import { compactBeforeTurn } from '../session/compaction'
 import type { SessionStore } from '../session/store'
 import { generateTitle } from '../session/title'
 import type { SessionBlock } from '../session/types'
-import { imageRefsOf, modelTextOf } from '../session/view'
+import { attachmentsOf, imageRefsOf, modelTextOf, textOf } from '../session/view'
 import { errorMessage, type ToolExecutionResult, type ToolRegistry } from '../tools/registry'
 import type { QuestionBroker } from '../questions/broker'
 import type { McpPromptServer } from '../../../shared/mcp/types'
 import { RepeatCallGuard } from './repeatGuard'
+import type { PendingInbox, PendingMessage } from './inbox'
 
 /** 流式累积中的工具调用（同一 index 的片段合并成一次调用） */
 interface PendingCall {
@@ -33,6 +39,19 @@ interface PendingCall {
 /** 一轮对话的依赖：全部由调用方注入，循环自身不创建服务、不碰 IPC */
 export interface RunTurnOptions {
   request: AiSendRequest
+  /**
+   * 本轮的用户输入内容块。
+   * 首轮由 request.prompt 与附件现算；插话接续成的一轮直接复用上次已解析好的内容块，
+   * 不必把附件再解析、再入库一遍。
+   */
+  initialBlocks?: SessionBlock[]
+  /**
+   * 这条输入来自收件箱（上一轮收尾时剩下的排队 / 插话消息接续成这一轮）：
+   * 落盘后用它通知界面，界面据此把排队行或待送达气泡换成对话里的正式气泡。
+   */
+  delivery?: { readonly requestId: string; readonly mode: AiDeliveryMode }
+  /** 本轮的待发收件箱：每一步开始前把用户插进来的话并进对话 */
+  inbox: PendingInbox
   model: OpenAiConfig
   fs: FileSystemService
   /** 会话级“已读”观测：写工具的“先读后改”就靠它 */
@@ -70,10 +89,12 @@ export interface RunTurnOptions {
  * 执行一轮对话：模型流 → 文本增量 → 工具调用 → 结果回灌 → 下一步。
  * 停止条件：模型不再请求工具、用户中止、重复调用守卫叫停、续接段数到顶或发生错误。
  * @param options 注入的依赖与本轮请求
+ * @returns 这一轮的终止原因：正常完成时调用方还要看一眼收件箱，决定是否接着开下一轮
  */
-export async function runTurn(options: RunTurnOptions): Promise<void> {
+export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason> {
   const {
     request,
+    inbox,
     model,
     fs,
     observation,
@@ -114,17 +135,22 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
   const turn = state.turnCount + 1
   // 附件在落盘前整理成内容块：只有选中行带文本，文件/目录只记录路径与类型
   const attachments = await toAttachmentBlocks(fs, request.attachments)
+  // 本轮的用户输入：首轮用这次消息拼出来；插话接续成的一轮直接用已经解析好的内容块
+  const initialBlocks: SessionBlock[] = options.initialBlocks ?? [
+    ...(request.prompt.length > 0 ? [{ type: 'text' as const, text: request.prompt }] : []),
+    ...attachments
+  ]
   // 文本模型收不了图片：与其静默丢掉，不如让这一轮明确失败
   if (
     !supportsVision &&
-    attachments.some((block) => block.type === 'attachment' && block.kind === 'image')
+    initialBlocks.some((block) => block.type === 'attachment' && block.kind === 'image')
   ) {
     throw new Error('当前模型不支持图片输入，无法发送粘贴的图片')
   }
   const messages = await initialMessages(
     sessions,
     request,
-    attachments,
+    initialBlocks,
     options.mcpServers ?? [],
     supportsVision,
     memory
@@ -146,9 +172,17 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
     { type: 'turn/start', data: { turn, cwd: request.cwd, modelConfigId: request.modelConfigId } },
     {
       type: 'user/message',
-      data: { content: [{ type: 'text', text: request.prompt }, ...attachments] }
+      data: {
+        content: initialBlocks,
+        // 插话接续成的一轮：日志里同样标出来，重开会话时气泡上还看得到「插话」
+        ...(options.delivery?.mode === 'steer' ? { steering: true as const } : {})
+      }
     }
   ])
+  // 送达通知放在落盘之后：界面收到的每一条插话，日志里都已经有对应的一条用户消息
+  if (options.delivery !== undefined) {
+    emitDelivery(options.delivery.requestId, options.delivery.mode, initialBlocks, emit)
+  }
   // 本轮已经保存过基线的文件：同一文件改多次只记录第一次改动前的内容
   const recordedChanges = new Set<string>()
   // 重复调用守卫：整轮对话共用一个实例，只有用户发新消息才会重置
@@ -178,6 +212,18 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
         budget = settings.maxSteps
         messages.push({ role: 'user', content: continuePrompt(round, settings) })
       }
+
+      // 步与步之间是唯一能安全并进消息的位置：上一段已经结算完，下一次请求还没发出。
+      // 用户在这一步生成过程中插的话，就从这里进入对话。
+      await claimSteers({
+        inbox,
+        messages,
+        sessions,
+        cwd: request.cwd,
+        sessionId: request.sessionId,
+        emit,
+        loadImage: supportsVision ? readToolImageDataUrl : undefined
+      })
 
       step += 1
       budget -= 1
@@ -297,7 +343,9 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
           reason = 'error'
           break
         }
-        if (toolCalls.length === 0) {
+        // 没有工具调用时本轮通常就结束了；但如果用户刚插了话，必须再走一步把这段话送进模型，
+        // 否则它会一直压到轮末才被当成下一轮的输入。
+        if (toolCalls.length === 0 && !inbox.hasSteers) {
           break
         }
       } catch (error) {
@@ -338,23 +386,23 @@ export async function runTurn(options: RunTurnOptions): Promise<void> {
     }
     emit({ type: 'turn-end', reason })
   }
+  return reason
 }
 
 /**
  * 组装本次请求的消息序列：系统提示每轮现算，历史从日志重放得到。
  * 系统提示不入库，改 prompt.ts 后对所有历史会话立即生效。
- * @param attachments 本轮新附加文件的内容块（历史里的附件已由重放展开）
+ * @param blocks 本轮用户输入的内容块（历史里的附件已由重放展开）
  * @param supportsVision 当前模型能否看图：决定提示词里的看图规则与历史图片是否重放
  */
 async function initialMessages(
   sessions: SessionStore,
   request: AiSendRequest,
-  attachments: readonly SessionBlock[],
+  blocks: readonly SessionBlock[],
   mcpServers: readonly McpPromptServer[],
   supportsVision: boolean,
   memory: MemoryPromptContext
 ): Promise<ChatMessage[]> {
-  // 文本模型不回放历史图片：它们本来就看不了，发过去只会被网关拒绝
   // 文本模型不回放历史图片：它们本来就看不了，发过去只会被网关拒绝
   const loadImage = supportsVision ? readToolImageDataUrl : undefined
   const history = await sessions.history(request.cwd, request.sessionId, loadImage)
@@ -368,22 +416,72 @@ async function initialMessages(
       memory
     )
   }
-  const messageBlocks: SessionBlock[] = [
-    ...(request.prompt.length > 0 ? [{ type: 'text' as const, text: request.prompt }] : []),
-    ...attachments
-  ]
-  const userMessage: ChatMessage = {
+  const userMessage = await toUserMessage(blocks, loadImage)
+  return [systemMessage, ...history, userMessage]
+}
+
+/**
+ * 把内容块转成一条发给模型的用户消息。
+ * 历史里有图片时同样走这里：文本模型只拿文字，看得懂图的模型拿真正的图片内容。
+ * @param blocks 用户输入的内容块（文本、附件与已入库的图片引用）
+ * @param loadImage 图片取字节方式；不给时只发文字
+ */
+async function toUserMessage(
+  blocks: readonly SessionBlock[],
+  loadImage: ImageRefLoader | undefined
+): Promise<ChatMessage> {
+  const text = modelTextOf(blocks)
+  return {
     role: 'user',
     content:
       loadImage === undefined
-        ? modelTextOf(messageBlocks)
-        : await userContentWithImages(
-            modelTextOf(messageBlocks),
-            imageRefsOf(messageBlocks),
-            loadImage
-          )
+        ? text
+        : await userContentWithImages(text, imageRefsOf(blocks), loadImage)
   }
-  return [systemMessage, ...history, userMessage]
+}
+
+/**
+ * 把收件箱里的插话并进当前对话。
+ * 送达顺序与入队顺序一致：先写入日志，再通知界面，最后追加到下一条模型请求。
+ * @param options 收件箱、正在拼装的请求消息与落盘所需的会话信息
+ */
+async function claimSteers(options: {
+  inbox: PendingInbox
+  messages: ChatMessage[]
+  sessions: SessionStore
+  cwd: string
+  sessionId: string
+  emit: (event: AiEvent) => void
+  loadImage: ImageRefLoader | undefined
+}): Promise<void> {
+  const { inbox, messages, sessions, cwd, sessionId, emit, loadImage } = options
+  if (!inbox.hasSteers) {
+    return
+  }
+  const claimed: PendingMessage[] = inbox.claimSteers()
+  for (const message of claimed) {
+    messages.push(await toUserMessage(message.content, loadImage))
+    await sessions.record(cwd, sessionId, [
+      { type: 'user/message', data: { content: [...message.content], steering: true } }
+    ])
+    emitDelivery(message.requestId, 'steer', message.content, emit)
+  }
+}
+
+/** 通知界面一条排队 / 插话消息已经进入对话 */
+function emitDelivery(
+  requestId: string,
+  mode: AiDeliveryMode,
+  blocks: readonly SessionBlock[],
+  emit: (event: AiEvent) => void
+): void {
+  emit({
+    type: 'delivery',
+    requestId,
+    mode,
+    text: textOf(blocks),
+    attachments: attachmentsOf(blocks)
+  })
 }
 
 /** 把一步的输出转成落盘内容块：思考在最前，随后是正文与工具调用（按模型给出的顺序） */

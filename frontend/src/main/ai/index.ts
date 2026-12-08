@@ -9,11 +9,15 @@ import {
 import { DEFAULT_CONTEXT_WINDOW, MANUAL_COMPACT_MIN_RATIO } from '../../shared/ai/context'
 import { AI_CHANNELS } from '../../shared/ai/events'
 import type {
+  AiDeliveryMode,
+  AiEnqueueRequest,
   AiEvent,
   AiCompactionResult,
   AiFileChangeBaseline,
   AiFileReview,
   AiLoadedSession,
+  AiPendingDeliveryView,
+  AiQueueAction,
   AiSendRequest,
   AiSessionDeleteSkip,
   AiSessionExportResult,
@@ -36,16 +40,20 @@ import { CHANGE_SNAPSHOT_DIR_NAME, ChangeSnapshotStore } from './changes/snapsho
 import { lastContextUsage } from './context'
 import { ObservationStore } from './fs/observation'
 import { LocalFileSystem } from './fs/service'
+import type { FileSystemService } from './fs/service'
 import { stagePastedImage } from './images/paste'
 import type { OpenAiConfig } from './llm/openai'
 import { runTurn } from './loop/agentLoop'
+import { PendingInbox } from './loop/inbox'
+import type { PendingMessage } from './loop/inbox'
 import { QuestionBroker } from './questions/broker'
 import { toolRegistry as registry } from './registry'
+import { toAttachmentBlocks } from './session/attachments'
 import { compactSession, MANUAL_COMPACT_RETAIN_TURNS } from './session/compaction'
 import { assertSessionId, SESSIONS_DIR_NAME } from './session/jsonl'
 import { SessionStore } from './session/store'
-import type { SessionEvent } from './session/types'
-import { toMessageViews } from './session/view'
+import type { SessionBlock, SessionEvent } from './session/types'
+import { attachmentsOf, modelTextOf, textOf, toMessageViews } from './session/view'
 import { errorMessage } from './tools/registry'
 
 /**
@@ -81,8 +89,62 @@ const observations = new ObservationStore()
  */
 const questions = new QuestionBroker()
 
-/** 正在执行的会话 → 中止控制器 */
-const running = new Map<string, AbortController>()
+/**
+ * 一轮对话的运行时状态。
+ * 除了中止信号，还带着本轮的工作区文件系统与插话收件箱：
+ * 插话在 IPC 边界就要按同一个工作区解析附件，才能立刻发现越界路径或坏图片。
+ */
+interface RunningTurn {
+  readonly controller: AbortController
+  /** 本轮的待发收件箱：插话在步边界并入，排队消息在轮末接续 */
+  readonly inbox: PendingInbox
+  /** 本轮模型能否看图：插话里带图片时按同一能力拒绝，而不是悄悄丢掉图片 */
+  readonly supportsVision: boolean
+  /** 本轮工作区文件系统；建好之前为 null，此时的插话会被拒绝 */
+  fs: FileSystemService | null
+}
+
+/** 正在执行的会话 → 本轮运行时状态 */
+const running = new Map<string, RunningTurn>()
+
+/**
+ * 会话的待发收件箱。
+ * 与执行状态分开保存：用户停止生成后，排队消息不该跟着消失，
+ * 下一次发送、或界面刷新后重新载入时仍然看得到。
+ */
+const inboxes = new Map<string, PendingInbox>()
+
+/** 取（或新建）一个会话的收件箱 */
+function inboxFor(sessionId: string): PendingInbox {
+  let inbox = inboxes.get(sessionId)
+  if (inbox === undefined) {
+    inbox = new PendingInbox()
+    inboxes.set(sessionId, inbox)
+  }
+  return inbox
+}
+
+/** 两份队列都空了就从表里清掉，避免会话关闭后长期占用内存 */
+function releaseInboxIfEmpty(sessionId: string, inbox: PendingInbox): void {
+  if (inbox.isEmpty && inboxes.get(sessionId) === inbox) {
+    inboxes.delete(sessionId)
+  }
+}
+
+/** 收件箱 → 界面重建所需的待发行（排队在前，插话在后） */
+function pendingDeliveryViews(inbox: PendingInbox): AiPendingDeliveryView[] {
+  const view = (message: PendingMessage, mode: AiDeliveryMode): AiPendingDeliveryView => ({
+    requestId: message.requestId,
+    mode,
+    time: message.time,
+    text: textOf(message.content),
+    attachments: attachmentsOf(message.content)
+  })
+  return [
+    ...inbox.queued().map((message) => view(message, 'queue')),
+    ...inbox.steering().map((message) => view(message, 'steer'))
+  ]
+}
 
 /** 单轮请求允许附加的文件数量上限：防止渲染进程一次塞入过多内容 */
 const MAX_ATTACHMENTS = 20
@@ -96,26 +158,138 @@ const MAX_CHANGE_BASELINE_CHARS = 8 * 1024 * 1024
  * 渲染进程只传 modelConfigId，密钥不经过渲染进程。
  */
 export function registerAiHandlers(): void {
-  ipcMain.handle(AI_CHANNELS.send, (event, request: AiSendRequest): void => {
+  ipcMain.handle(AI_CHANNELS.send, async (event, request: AiSendRequest): Promise<void> => {
     // 渲染进程输入一律视为不可信，先校验再落任何状态
     validateRequest(request)
     if (running.has(request.sessionId)) {
-      throw new Error('该会话已有一轮对话正在执行')
+      throw new Error('该会话已有一轮对话正在执行：Enter 排队，Ctrl/Cmd+Enter 插话')
     }
     const model = findModelConfigById(request.modelConfigId)
+    const modelConfig = toOpenAiConfig(model)
     const controller = new AbortController()
-    running.set(request.sessionId, controller)
+    // 沿用这个会话已有的收件箱：上次停止时留下的排队消息要跟着新一轮一起消费
+    const inbox = inboxFor(request.sessionId)
+    const entry: RunningTurn = {
+      controller,
+      inbox,
+      supportsVision: resolveModelCapabilities(modelConfig).vision,
+      fs: null
+    }
+    // 先占住这个会话，避免建文件系统的空档里又进来第二条消息
+    running.set(request.sessionId, entry)
+    let fs: FileSystemService
+    try {
+      fs = await LocalFileSystem.create(request.cwd)
+      entry.fs = fs
+    } catch (error) {
+      running.delete(request.sessionId)
+      releaseInboxIfEmpty(request.sessionId, inbox)
+      throw error
+    }
 
     const emit = (payload: AiEvent): void => {
       emitAiEvent(event.sender, request.sessionId, payload)
     }
     // 立即返回：本轮进展通过事件推送，不让 invoke 挂到整轮结束
-    void startTurn(request, toOpenAiConfig(model), controller.signal, emit).finally(() => {
+    void startTurn({
+      request,
+      fs,
+      inbox,
+      model: modelConfig,
+      signal: controller.signal,
+      emit
+    }).finally(() => {
+      // 先注销这个会话：此后到达的插话会被明确拒绝，文本退回输入框
+      running.delete(request.sessionId)
+      // 收尾之后才到、或没来得及送达的插话：文本还给输入框，不能让用户白敲。
+      // 排队消息保留：它们是用户明确要等的下一轮，停止一次生成不该把它们清掉。
+      const dropped = inbox.clearSteers()
+      if (dropped.length > 0) {
+        emit({ type: 'steering-cleared', texts: dropped.map((item) => modelTextOf(item.content)) })
+      }
+      releaseInboxIfEmpty(request.sessionId, inbox)
       // 本轮已经收尾：还挂着的询问不可能再被这条调用消费，统一按结束收尾
       questions.closeSession(request.sessionId)
-      running.delete(request.sessionId)
     })
   })
+
+  /**
+   * 在一轮对话执行期间提交消息：排队等下一轮，或插进当前这一轮。
+   * 这里只做「入队」：真正送达发生在步边界（插话）或轮末（排队），
+   * 当前正在流式生成的那一步不会被硬断，已经流出的内容也不会丢。
+   */
+  ipcMain.handle(AI_CHANNELS.enqueue, async (_event, request: AiEnqueueRequest): Promise<void> => {
+    validateEnqueue(request)
+    const entry = running.get(request.sessionId)
+    if (entry === undefined) {
+      throw new Error('当前没有正在生成的一轮对话，可直接发送消息')
+    }
+    if (entry.fs === null) {
+      throw new Error('这一轮还在准备中，请稍后再发送')
+    }
+    if (entry.controller.signal.aborted) {
+      throw new Error('这一轮正在停止，消息未送达')
+    }
+    const images = (request.attachments ?? []).filter((attachment) => attachment.kind === 'image')
+    if (!entry.supportsVision && images.length > 0) {
+      throw new Error('当前模型不支持图片输入，这条消息不能带图片')
+    }
+    // 附件在这里就解析、入库：坏图片与越界路径立刻回报给用户，而不是等下一步才发现
+    const blocks: SessionBlock[] = [
+      ...(request.prompt.length > 0 ? [{ type: 'text' as const, text: request.prompt }] : []),
+      ...(await toAttachmentBlocks(entry.fs, request.attachments))
+    ]
+    const message = { requestId: request.requestId, content: blocks, time: Date.now() }
+    if (request.mode === 'steer') {
+      entry.inbox.steer(message)
+    } else {
+      entry.inbox.enqueue(message)
+    }
+  })
+
+  /**
+   * 修改一条排队消息：删除，或「插话发送」挪进当前这一轮。
+   * 排队消息在停止生成后仍然保留，因此删除不要求会话正在执行；
+   * 插话发送则必须有正在执行的一轮，否则没有「下一步」可并。
+   */
+  ipcMain.handle(
+    AI_CHANNELS.updateQueue,
+    (_event, sessionId: string, requestId: string, action: AiQueueAction): void => {
+      if (typeof sessionId !== 'string' || sessionId.length === 0) {
+        throw new Error('sessionId 无效')
+      }
+      if (typeof requestId !== 'string' || requestId.length === 0) {
+        throw new Error('requestId 无效')
+      }
+      if (
+        action === null ||
+        typeof action !== 'object' ||
+        (action.kind !== 'remove' && action.kind !== 'steer')
+      ) {
+        throw new Error('队列操作无效')
+      }
+      const inbox = inboxes.get(sessionId)
+      if (action.kind === 'remove') {
+        if (inbox?.remove(requestId) === undefined) {
+          throw new Error('这条消息已经送达或不在队列里')
+        }
+        if (inbox !== undefined) {
+          releaseInboxIfEmpty(sessionId, inbox)
+        }
+        return
+      }
+      const entry = running.get(sessionId)
+      if (entry === undefined) {
+        throw new Error('插话发送仅在生成中可以：当前没有正在执行的一轮')
+      }
+      if (entry.controller.signal.aborted) {
+        throw new Error('这一轮正在停止，插话未送达')
+      }
+      if (inbox?.moveToSteer(requestId) === undefined) {
+        throw new Error('这条消息已经送达或不在队列里')
+      }
+    }
+  )
 
   // 回答一次 ask_user_question：渲染进程传来的内容按不可信处理，
   // 校验（问题 id、选项范围、必答）都在 QuestionBroker 里完成
@@ -156,7 +330,7 @@ export function registerAiHandlers(): void {
 
   ipcMain.on(AI_CHANNELS.abort, (_event, sessionId: string): void => {
     if (typeof sessionId !== 'string') return
-    running.get(sessionId)?.abort()
+    running.get(sessionId)?.controller.abort()
   })
 
   // 手动压缩：把较早的、已经结束的轮次折叠成摘要（原文仍保留在日志里）。
@@ -382,6 +556,7 @@ export function registerAiHandlers(): void {
         throw new Error('sessionId 无效')
       }
       const events = await sessions.events(project, id)
+      const inbox = inboxes.get(id)
       return {
         messages: toMessageViews(events, describeToolCall, {
           pendingQuestionCallIds: new Set(questions.pendingCallIds(id))
@@ -389,7 +564,9 @@ export function registerAiHandlers(): void {
         // 切回一个仍在执行的会话时，界面要能重新显示“正在生成”
         running: running.has(id),
         // 只展示服务商真实返回的用量；从未调用过模型或未返回 usage 时为 0
-        usage: lastContextUsage(events, sessionContextWindow(events))
+        usage: lastContextUsage(events, sessionContextWindow(events)),
+        // 刷新界面后，排队条与待送达气泡按主进程里真实的收件箱重建
+        pending: inbox === undefined ? [] : pendingDeliveryViews(inbox)
       }
     }
   )
@@ -514,6 +691,8 @@ export function registerAiHandlers(): void {
  */
 async function removeSessionArtifacts(project: string, id: string): Promise<void> {
   await sessions.remove(project, id)
+  // 会话没了，它名下的排队消息也不该继续存在
+  inboxes.delete(id)
   // 会话日志没了，它名下那些文件基线快照也没有了归属
   await changeSnapshots.removeSession(project, id).catch((error: unknown) => {
     console.warn('清理改动快照失败', error)
@@ -523,16 +702,23 @@ async function removeSessionArtifacts(project: string, id: string): Promise<void
 }
 
 /**
- * 执行一轮对话；工作区文件系统在每轮开始时按 cwd 创建。
+ * 执行一轮对话；工作区文件系统由 IPC 边界按 cwd 建好再传进来。
+ * 正常结束后如果收件箱里还有插话或排队消息，逐条接续成后续轮次：
+ * 用户刚敲的话不该因为「模型恰好在这一刻答完了」而退回输入框。
+ * 插话优先（它本来就想并入这一轮），其次才是明确排队的消息。
+ * 中止与出错不接续——那是用户主动停止，或这一轮本身不该继续。
  * 模型能力（能否看图）在本轮开始时解析一次，随本轮快照传进循环，
  * 循环不做模型判断，只按这个布尔值决定下发什么工具、怎么重放历史与写提示词。
  */
-async function startTurn(
-  request: AiSendRequest,
-  model: OpenAiConfig,
-  signal: AbortSignal,
+async function startTurn(options: {
+  request: AiSendRequest
+  fs: FileSystemService
+  inbox: PendingInbox
+  model: OpenAiConfig
+  signal: AbortSignal
   emit: (event: AiEvent) => void
-): Promise<void> {
+}): Promise<void> {
+  const { request, fs, inbox, model, signal, emit } = options
   // 记忆开关与条目每轮现读：用户在设置页改完，下一条消息立即生效
   const memorySettings = getMemorySettings()
   // 收集本轮助手正文：自动提炼只读最终答复，不需要回放整段日志
@@ -544,29 +730,49 @@ async function startTurn(
     emit(payload)
   }
   try {
-    const fs = await LocalFileSystem.create(request.cwd)
-    await runTurn({
-      request,
-      model,
-      fs,
-      observation: observations,
-      questions,
-      registry,
-      sessions,
-      changes: changeSnapshots,
-      // 每轮开始时现读：用户在设置页改完，下一条消息立即生效
-      settings: getAiRuntimeSettings(),
-      // 已连接的 MCP 服务端同样现读：刚连上的工具这一轮就能用，说明文字进系统提示
-      mcpServers: mcpManager.promptServers(),
-      memory: {
-        entries: memoryService.forPrompt(request.cwd),
-        autoGenerate: memorySettings.autoGenerate,
-        retrieval: memorySettings.retrieval
-      },
-      capabilities: resolveModelCapabilities(model),
-      emit: emitWithCollect,
-      signal
-    })
+    let current = request
+    let initialBlocks: SessionBlock[] | undefined
+    let delivery: { requestId: string; mode: AiDeliveryMode } | undefined
+    for (;;) {
+      const reason = await runTurn({
+        request: current,
+        ...(initialBlocks === undefined ? {} : { initialBlocks }),
+        ...(delivery === undefined ? {} : { delivery }),
+        inbox,
+        model,
+        fs,
+        observation: observations,
+        questions,
+        registry,
+        sessions,
+        changes: changeSnapshots,
+        // 每轮开始时现读：用户在设置页改完，下一条消息立即生效
+        settings: getAiRuntimeSettings(),
+        // 已连接的 MCP 服务端同样现读：刚连上的工具这一轮就能用，说明文字进系统提示
+        mcpServers: mcpManager.promptServers(),
+        memory: {
+          entries: memoryService.forPrompt(request.cwd),
+          autoGenerate: memorySettings.autoGenerate,
+          retrieval: memorySettings.retrieval
+        },
+        capabilities: resolveModelCapabilities(model),
+        emit: emitWithCollect,
+        signal
+      })
+      // 中止与出错不接续：那是用户主动停止，或这一轮不该继续往下跑
+      if (reason !== 'done') {
+        break
+      }
+      // 插话优先：它是奔着当前这一轮来的，只是恰好没赶上最后一步
+      const next = inbox.takeNext()
+      if (next === undefined) {
+        break
+      }
+      // 轮末剩下的消息成为下一轮的开场输入：内容块已经解析过，直接复用
+      current = { ...request, prompt: modelTextOf(next.message.content), attachments: [] }
+      initialBlocks = [...next.message.content]
+      delivery = { requestId: next.message.requestId, mode: next.mode }
+    }
     // 自动生成：本轮正常结束后提炼记忆，失败只记日志，不影响已经结束的对话
     if (memorySettings.autoGenerate && !signal.aborted && request.prompt.trim().length > 0) {
       void extractAndSave({
@@ -644,6 +850,37 @@ function validateRequest(request: AiSendRequest): void {
   // 只发图片、不写文字是允许的；两者都为空则没有可发送的内容
   if (request.prompt.trim().length === 0 && attachments.images === 0) {
     throw new Error('prompt 不能为空')
+  }
+}
+
+/**
+ * 校验一次排队 / 插话请求。
+ * 与普通发送同一套附件规则，只是没有 modelConfigId：这一轮用哪个模型已经定了。
+ * @param request 渲染进程传来的消息
+ * @throws Error 参数结构或内容不合法
+ */
+function validateEnqueue(request: AiEnqueueRequest): void {
+  if (!request || typeof request !== 'object') {
+    throw new Error('消息参数无效')
+  }
+  if (typeof request.sessionId !== 'string' || request.sessionId.length === 0) {
+    throw new Error('sessionId 无效')
+  }
+  if (typeof request.cwd !== 'string' || !isAbsolute(request.cwd)) {
+    throw new Error('cwd 必须是绝对路径')
+  }
+  if (typeof request.requestId !== 'string' || request.requestId.length === 0) {
+    throw new Error('requestId 无效')
+  }
+  if (typeof request.prompt !== 'string') {
+    throw new Error('prompt 无效')
+  }
+  if (request.mode !== undefined && request.mode !== 'queue' && request.mode !== 'steer') {
+    throw new Error('投递方式无效')
+  }
+  const attachments = validateAttachments(request.attachments)
+  if (request.prompt.trim().length === 0 && attachments.images === 0) {
+    throw new Error('消息内容不能为空')
   }
 }
 
@@ -835,8 +1072,8 @@ function describeToolCall(name: string, rawArguments: string): ToolCardView | un
 
 /** 应用退出前中止所有执行中的对话（工具都是短任务，这里只做信号收尾） */
 export function abortAllAiRuns(): void {
-  for (const controller of running.values()) {
-    controller.abort()
+  for (const entry of running.values()) {
+    entry.controller.abort()
   }
   running.clear()
 }

@@ -22,6 +22,27 @@ export interface AiComposerProps {
   onOpenFile: (path: string) => void
   /** 发送一条消息（已去除首尾空白且非空）、选中的模型主键与随行附件 */
   onSend: (text: string, modelConfigId: number, attachments: readonly AiAttachment[]) => void
+  /**
+   * 生成过程中排队：等当前这一轮结束后，作为独立的一轮发送。
+   * 缺省时生成期间的 Enter / 发送键不可用。
+   */
+  onQueue?: (text: string, attachments: readonly AiAttachment[]) => void
+  /**
+   * 生成过程中插话（Ctrl/Cmd+Enter）：并进当前这一轮，不打断已经流出的内容。
+   * 缺省时没有插话手势。
+   */
+  onSteer?: (text: string, attachments: readonly AiAttachment[]) => void
+  /** 空草稿时 Ctrl/Cmd+Enter：把所有排队消息一次插进当前这一轮 */
+  onSteerQueued?: () => void
+  /** 排队消息条数：空草稿时提示可以用 Ctrl/Cmd+Enter 全部插话 */
+  queuedCount?: number
+  /**
+   * 未送达被丢弃的插话文本：由输入框放回草稿。
+   * id 变化才会再放一次，同一条不会被重复追加。
+   */
+  restoreDraft?: { id: number; text: string } | null
+  /** 输入框已经把退回的文本放回草稿 */
+  onRestoreDraftConsumed?: () => void
   /** 中止当前正在执行的一轮对话；缺省时 running 状态下不提供停止入口 */
   onAbort?: () => void
   /** 手动压缩当前会话的较早历史；缺省时用量面板里的压缩按钮不可用 */

@@ -4,8 +4,10 @@ import type {
   AiAttachment,
   AiCompactionResult,
   AiContextUsage,
+  AiDeliveryMode,
   AiEvent,
   AiMessageView,
+  AiPendingDeliveryView,
   AiQuestionAnswer,
   ToolFileChange
 } from '@shared/ai/types'
@@ -19,6 +21,9 @@ function nextLiveId(prefix: string): string {
   liveId += 1
   return `live-${prefix}-${liveId}`
 }
+
+/** 界面里一条尚未送达的消息：排队行或待送达气泡 */
+export type AiPendingDelivery = AiPendingDeliveryView
 
 /**
  * 追加一段流式文本。
@@ -145,6 +150,31 @@ export interface AiChatApi {
   usage: AiContextUsage | null
   /** 发送一条消息（可附带本轮要发送给 AI 的上下文附件）；未打开项目时只在本地报错 */
   send: (text: string, modelConfigId: number, attachments?: readonly AiAttachment[]) => void
+  /**
+   * 生成过程中提交消息：queue 排到下一轮，steer 插进当前这一轮。
+   * 没有正在执行的一轮时，主进程会拒绝，文本退回输入框。
+   */
+  enqueue: (
+    text: string,
+    attachments: readonly AiAttachment[] | undefined,
+    mode: AiDeliveryMode
+  ) => void
+  /** 排队中、尚未送达的消息（排队在前，插话在后） */
+  pending: readonly AiPendingDelivery[]
+  /**
+   * 把排队消息挪进当前这一轮（队列条的「插话发送」）；不传 id 时处理全部。
+   * 失败时就地提示，排队行保持原样。
+   */
+  steerQueued: (requestId?: string) => Promise<void>
+  /** 删除一条排队消息 */
+  removeQueued: (requestId: string) => Promise<void>
+  /**
+   * 未送达就被丢弃的插话文本；输入框取走后调用 {@link consumeRestoreDraft} 清空。
+   * id 用来区分「同一段文本又退回来一次」。
+   */
+  restoreDraft: { id: number; text: string } | null
+  /** 输入框已经把退回的文本放回草稿，通知 hook 清掉这一条 */
+  consumeRestoreDraft: () => void
   /** 回答一次 ask_user_question；成功后由主进程推送工具结果事件 */
   answerQuestion: (callId: string, answers: AiQuestionAnswer[]) => Promise<void>
   /** 中止当前会话正在执行的一轮对话 */
@@ -174,6 +204,18 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
   const turnChangesRef = useRef<Map<string, ToolFileChange>>(new Map())
   // 当前轮次：工具行与改动清单要带上它，点击文件时才能取回本轮的 diff 基线
   const currentTurnRef = useRef<number | null>(null)
+  // 待发消息（排队 + 插话）：ref 与 state 同步维护，事件回调里读写不依赖渲染时序
+  const pendingRef = useRef<AiPendingDelivery[]>([])
+  const [pending, setPending] = useState<AiPendingDelivery[]>([])
+  // 未送达被丢弃的插话：id 递增，输入框据此只接一次
+  const restoreSeqRef = useRef(0)
+  const [restoreDraft, setRestoreDraft] = useState<{ id: number; text: string } | null>(null)
+
+  /** 同时更新待发列表的 ref 镜像与渲染状态 */
+  const updatePending = useCallback((next: AiPendingDelivery[]): void => {
+    pendingRef.current = next
+    setPending(next)
+  }, [])
 
   // 载入磁盘历史：结果同时带回该会话是否仍在执行
   useEffect(() => {
@@ -190,6 +232,7 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
         setMessages(loaded.messages)
         setRunning(loaded.running)
         setUsage(loaded.usage)
+        updatePending([...loaded.pending])
       })
       .catch((loadError: unknown) => {
         if (!cancelled) {
@@ -199,7 +242,7 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
     return () => {
       cancelled = true
     }
-  }, [cwd, sessionId])
+  }, [cwd, sessionId, updatePending])
 
   // 事件订阅：同一进程可能有多个会话在跑，按会话 id 过滤
   useEffect(() => {
@@ -208,6 +251,32 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
     }
     return window.api.ai.onEvent(({ sessionId: sourceId, event }) => {
       if (sourceId !== sessionId) {
+        return
+      }
+      // 待发消息是跨轮次的状态：送达与丢弃都不进消息事件的状态机，单独收掉排队行
+      if (event.type === 'delivery') {
+        updatePending(pendingRef.current.filter((item) => item.requestId !== event.requestId))
+        setMessages((previous) => [
+          ...previous,
+          {
+            kind: 'user',
+            id: nextLiveId('user'),
+            time: Date.now(),
+            text: event.text,
+            ...(event.attachments.length > 0 ? { attachments: event.attachments } : {}),
+            ...(event.mode === 'steer' ? { steering: true as const } : {})
+          }
+        ])
+        return
+      }
+      if (event.type === 'steering-cleared') {
+        // 只丢弃插话；排队消息由主进程保留，界面照旧显示在队列条里
+        updatePending(pendingRef.current.filter((item) => item.mode !== 'steer'))
+        const text = event.texts.join('\n\n').trim()
+        if (text.length > 0) {
+          restoreSeqRef.current += 1
+          setRestoreDraft({ id: restoreSeqRef.current, text })
+        }
         return
       }
       applyEvent(
@@ -220,7 +289,98 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
         currentTurnRef
       )
     })
-  }, [sessionId])
+  }, [sessionId, updatePending])
+
+  /** 生成中提交一条消息：先本地占一行，主进程收下后由 delivery 事件换成正式气泡 */
+  const enqueue = useCallback(
+    (
+      text: string,
+      attachments: readonly AiAttachment[] | undefined,
+      mode: AiDeliveryMode
+    ): void => {
+      if (sessionId === null || cwd === null) {
+        setError('请先打开一个会话，再发送消息')
+        return
+      }
+      const requestId = nextLiveId(mode)
+      const views = attachments?.map((attachment) => toAttachmentView(attachment, cwd)) ?? []
+      updatePending([
+        ...pendingRef.current,
+        { requestId, mode, text, attachments: views, time: Date.now() }
+      ])
+      window.api.ai
+        .enqueue({
+          sessionId,
+          cwd,
+          requestId,
+          prompt: text,
+          mode,
+          ...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {})
+        })
+        .catch((enqueueError: unknown) => {
+          // 主进程没收下：撤掉这一行，把文本还给输入框（附件不退回，需要重新附加）
+          updatePending(pendingRef.current.filter((item) => item.requestId !== requestId))
+          restoreSeqRef.current += 1
+          setRestoreDraft({ id: restoreSeqRef.current, text })
+          setError(
+            `${mode === 'steer' ? '插话未送达' : '排队失败'}：${describeError(enqueueError)}`
+          )
+        })
+    },
+    [cwd, sessionId, updatePending]
+  )
+
+  /** 队列条的「插话发送」：挪进当前这一轮；不传 id 时把全部排队消息都挪过去 */
+  const steerQueued = useCallback(
+    async (requestId?: string): Promise<void> => {
+      if (sessionId === null) {
+        return
+      }
+      const targets = pendingRef.current.filter(
+        (item) => item.mode === 'queue' && (requestId === undefined || item.requestId === requestId)
+      )
+      if (targets.length === 0) {
+        return
+      }
+      for (const item of targets) {
+        try {
+          await window.api.ai.updateQueue(sessionId, item.requestId, { kind: 'steer' })
+        } catch (error) {
+          setError(`插话发送失败：${describeError(error)}`)
+          return
+        }
+        // 本地跟着换标记：这一行从队列条挪到对话末尾，等待下一步送达
+        updatePending(
+          pendingRef.current.map((candidate) =>
+            candidate.requestId === item.requestId ? { ...candidate, mode: 'steer' } : candidate
+          )
+        )
+      }
+    },
+    [sessionId, updatePending]
+  )
+
+  /** 删除一条排队消息：主进程确认移除后再收掉本地行 */
+  const removeQueued = useCallback(
+    async (requestId: string): Promise<void> => {
+      if (sessionId === null) {
+        return
+      }
+      try {
+        await window.api.ai.updateQueue(sessionId, requestId, { kind: 'remove' })
+      } catch (error) {
+        setError(`删除排队消息失败：${describeError(error)}`)
+        return
+      }
+      updatePending(pendingRef.current.filter((item) => item.requestId !== requestId))
+    },
+    [sessionId, updatePending]
+  )
+
+  /** 输入框已经把退回的文本放回草稿，清掉这一条，避免同一条反复塞进输入框 */
+  const consumeRestoreDraft = useCallback((): void => {
+    setRestoreDraft(null)
+  }, [])
 
   const send = useCallback(
     (text: string, modelConfigId: number, attachments?: readonly AiAttachment[]): void => {
@@ -285,7 +445,22 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
     return window.api.ai.compactSession(cwd, sessionId)
   }, [cwd, sessionId])
 
-  return { messages, running, error, usage, send, answerQuestion, abort, compact }
+  return {
+    messages,
+    running,
+    error,
+    usage,
+    send,
+    enqueue,
+    pending,
+    steerQueued,
+    removeQueued,
+    restoreDraft,
+    consumeRestoreDraft,
+    answerQuestion,
+    abort,
+    compact
+  }
 }
 
 /** 把一条主进程事件并入消息列表 */

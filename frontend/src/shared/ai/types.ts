@@ -322,6 +322,45 @@ export interface AiSendRequest {
 }
 
 /**
+ * 生成过程中一条消息的投递方式。
+ * - queue：排进下一轮，等当前这一轮结束后作为独立的一轮发送；
+ * - steer：插话，下一次模型调用前并进当前这一轮，模型带着它继续做。
+ */
+export type AiDeliveryMode = 'queue' | 'steer'
+
+/**
+ * 一轮对话执行期间提交消息的请求（排队或插话）。
+ *
+ * 与 {@link AiSendRequest} 的关键区别：
+ * - 它不是「开一轮」：消息先排进该会话的收件箱，不打断正在执行的这一轮；
+ * - queue 等这一轮结束后成为下一轮，steer 在下一个步边界并进当前这一轮；
+ * - 沿用该轮已经选定的模型，因此不需要 modelConfigId。
+ */
+export interface AiEnqueueRequest {
+  /** 会话 id：必须有一轮正在执行，否则消息无处排队 */
+  sessionId: string
+  /** 工作区根目录：附件按这个边界解析，需要与本轮一致 */
+  cwd: string
+  /**
+   * 渲染进程生成的消息 id。
+   * 送达时随 delivery 事件原样带回，界面据此把排队行 / 待送达气泡换成对话里的正式气泡。
+   */
+  requestId: string
+  /** 消息正文；只发图片时可以为空串 */
+  prompt: string
+  /** 随消息一起发送的上下文，语义与普通消息的 attachments 相同 */
+  attachments?: AiAttachment[]
+  /** 排队等下一轮，还是插进当前这一轮；缺省按 queue 处理 */
+  mode?: AiDeliveryMode
+}
+
+/**
+ * 对一条排队消息的操作。
+ * steer 即界面上的「插话发送」：把它从下一轮队列挪进当前这一轮的下一步。
+ */
+export type AiQueueAction = { kind: 'remove' } | { kind: 'steer' }
+
+/**
  * 主进程推送给渲染进程的事件。
  * 约定：tool-call 在工具开始执行前发出，tool-result 在其结束后发出，
  * 两者用 callId 关联，UI 据此把挂起卡片替换为完成卡片。
@@ -336,6 +375,26 @@ export type AiEvent =
    * 没有推理内容的模型不会发这个事件。
    */
   | { type: 'reasoning-delta'; text: string }
+  /**
+   * 一条排队 / 插话消息已经进入对话：主进程已写进日志、追加到下一条请求。
+   * 界面据此把排队行（queue）或待送达气泡（steer）收掉，换成正式的用户气泡。
+   */
+  | {
+      type: 'delivery'
+      /** 与 enqueue 请求里的 requestId 一致 */
+      requestId: string
+      /** queue：作为新一轮的开场消息；steer：并在当前这一轮里 */
+      mode: AiDeliveryMode
+      /** 消息正文（只发图片时为空串） */
+      text: string
+      /** 随消息发送的上下文，用于气泡里的附件标签 */
+      attachments: AiAttachmentView[]
+    }
+  /**
+   * 尚未送达的插话被丢弃：本轮被中止、出错或结束后没有再接续。
+   * 文本随事件带回，界面把它们还给输入框，避免用户敲的字无声消失。
+   */
+  | { type: 'steering-cleared'; texts: string[] }
   /**
    * 工具调用行先以「准备中」出现：模型仍在流式生成参数时，界面就能看到
    * 即将执行哪个工具。callId 与随后的 tool-call 一致，后者把同一行升级为执行中。
@@ -407,6 +466,11 @@ export type AiMessageView =
       text: string
       /** 本轮附加的上下文（文件/目录/选中行）；没有附件时缺省 */
       attachments?: AiAttachmentView[]
+      /**
+       * 这条消息是生成过程中插进来的：
+       * 它落在某一轮内部（不是开新一轮的普通消息），重开会话时仍能看出这层来源。
+       */
+      steering?: true
     }
   /**
    * 一段思考过程（reasoning）：模型在给出回答或调用工具前流出的推理内容。
@@ -477,12 +541,29 @@ export type AiMessageView =
       files: ToolFileChange[]
     }
 
+/**
+ * 一条还在收件箱里、尚未进入对话的消息。
+ * 排队（queue）显示在输入区上方的队列条里，插话（steer）显示为对话末尾的待送达气泡。
+ */
+export interface AiPendingDeliveryView {
+  requestId: string
+  mode: AiDeliveryMode
+  /** 入队时间（Unix 毫秒） */
+  time: number
+  /** 消息正文；只发图片时为空串 */
+  text: string
+  /** 随消息发送的上下文 */
+  attachments: AiAttachmentView[]
+}
+
 /** 打开会话时载入的内容：磁盘历史 + 执行状态 + 按日志重放出的上下文用量 */
 export interface AiLoadedSession {
   messages: AiMessageView[]
   running: boolean
   /** 打开会话时的上下文用量；从未调用过模型时为 0 */
   usage: AiContextUsage
+  /** 还排在收件箱里的消息：刷新界面后队列条与待送达气泡照旧 */
+  pending: AiPendingDeliveryView[]
 }
 
 /**
@@ -555,6 +636,16 @@ export type AiSessionsDeleteResult =
 export interface AiAPI {
   /** 启动一轮对话；立即返回，后续进展通过 onEvent 推送 */
   send: (request: AiSendRequest) => Promise<void>
+  /**
+   * 在一轮对话执行期间提交消息：排队等下一轮，或插进当前这一轮。
+   * 没有正在执行的一轮时抛错，界面把文本还给输入框。
+   */
+  enqueue: (request: AiEnqueueRequest) => Promise<void>
+  /**
+   * 修改一条排队消息：删除，或「插话发送」挪进当前这一轮。
+   * 消息已经送达 / 已经开始发送时抛错。
+   */
+  updateQueue: (sessionId: string, requestId: string, action: AiQueueAction) => Promise<void>
   /** 中止指定会话正在执行的一轮对话 */
   abort: (sessionId: string) => void
   /**

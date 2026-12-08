@@ -15,6 +15,7 @@ frontend/.theme-smoke/
 frontend/.image-smoke/
 frontend/.question-smoke/
 frontend/.compaction-smoke/
+frontend/.steering-smoke/
 frontend/.browser-smoke/
 frontend/.memory-smoke/
 frontend/.terminal-smoke/

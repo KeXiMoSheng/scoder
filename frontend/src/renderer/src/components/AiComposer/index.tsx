@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowRight, Folder, Square, X } from 'lucide-react'
 import { DEFAULT_CONTEXT_WINDOW } from '@shared/ai/context'
 import { attachmentKey } from '@shared/ai/attachments'
@@ -43,6 +43,12 @@ export default function AiComposer({
   onAttachAttachment,
   onOpenFile,
   onSend,
+  onQueue,
+  onSteer,
+  onSteerQueued,
+  queuedCount = 0,
+  restoreDraft,
+  onRestoreDraftConsumed,
   onAbort,
   onCompact
 }: AiComposerProps): React.JSX.Element {
@@ -117,24 +123,60 @@ export default function AiComposer({
   // 粘贴的图片与文件、目录、选中行走同一套标签行；图片在发送前还没有可打开的文件
   const imageCount = attachments.filter((attachment) => attachment.kind === 'image').length
   // 只发图片、不写文字也允许；两者都为空才算没内容。
+  // 生成中不再禁止发送：Enter 排队等下一轮，Ctrl/Cmd+Enter 插进当前这一轮。
   // 没有可用模型时同样发不了：主进程按 modelConfigId 读密钥
+  const hasContent = value.trim().length > 0 || imageCount > 0
+  // 生成中默认排队（Enter / 发送键），插话走 Ctrl/Cmd+Enter，与 DSH 的忙碌态口径一致
+  const canSubmitWhileRunning = running && (onQueue !== undefined || onSteer !== undefined)
   const canSend =
-    (value.trim().length > 0 || imageCount > 0) && !disabled && !running && selectedModelId !== null
+    hasContent && !disabled && selectedModelId !== null && (!running || canSubmitWhileRunning)
+
+  /** @param mode 空闲时忽略，直接开新一轮；生成中区分排队与插话 */
+  const sendNow = useCallback(
+    (mode: 'queue' | 'steer'): void => {
+      const text = value.trim()
+      if ((text.length === 0 && imageCount === 0) || disabled || selectedModelId === null) {
+        return
+      }
+      if (!running) {
+        onSend(text, selectedModelId, attachments)
+      } else if (mode === 'steer') {
+        if (onSteer === undefined) {
+          return
+        }
+        onSteer(text, attachments)
+      } else {
+        if (onQueue === undefined) {
+          return
+        }
+        onQueue(text, attachments)
+      }
+      setValue('')
+      setAttachError(null)
+    },
+    [attachments, disabled, imageCount, onQueue, onSend, onSteer, running, selectedModelId, value]
+  )
 
   const submit = useCallback((): void => {
-    const text = value.trim()
-    if (
-      (text.length === 0 && imageCount === 0) ||
-      disabled ||
-      running ||
-      selectedModelId === null
-    ) {
+    sendNow('queue')
+  }, [sendNow])
+
+  // 未送达的插话被退回：放回草稿而不是无声消失。
+  // 只认 id，同一条文本不会在每次渲染时被重复追加。
+  const restoredRef = useRef(0)
+  useEffect(() => {
+    if (restoreDraft === undefined || restoreDraft === null) {
       return
     }
-    onSend(text, selectedModelId, attachments)
-    setValue('')
-    setAttachError(null)
-  }, [attachments, disabled, imageCount, onSend, running, selectedModelId, value])
+    if (restoredRef.current === restoreDraft.id) {
+      return
+    }
+    restoredRef.current = restoreDraft.id
+    setValue((previous) =>
+      previous.trim().length === 0 ? restoreDraft.text : `${previous}\n\n${restoreDraft.text}`
+    )
+    onRestoreDraftConsumed?.()
+  }, [onRestoreDraftConsumed, restoreDraft])
 
   /**
    * 粘贴：剪贴板里有图片就转成附件，没有就交给输入框的默认粘贴。
@@ -238,7 +280,11 @@ export default function AiComposer({
           disabled
             ? '先新建一个会话'
             : running
-              ? '正在生成，可点右侧停止'
+              ? onQueue === undefined
+                ? '正在生成，可点右侧停止'
+                : !hasContent && queuedCount > 0
+                  ? `Ctrl/Cmd+Enter 把 ${queuedCount} 条排队消息一起插话发送`
+                  : '生成中：Enter 排队，Ctrl/Cmd+Enter 插话，Esc 停止'
               : '输入消息，Enter 发送，Shift+Enter 换行；可直接粘贴图片'
         }
         value={value}
@@ -254,6 +300,15 @@ export default function AiComposer({
           }
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault()
+            // 生成中：Ctrl/Cmd+Enter 是插话；空草稿时把排队消息全部插进去
+            if (running && (event.ctrlKey || event.metaKey)) {
+              if (value.trim().length === 0 && imageCount === 0) {
+                onSteerQueued?.()
+              } else {
+                sendNow('steer')
+              }
+              return
+            }
             submit()
           }
         }}
@@ -275,15 +330,30 @@ export default function AiComposer({
             onCompact={onCompact}
           />
           {running && onAbort ? (
-            <button
-              type="button"
-              className={STOP_BUTTON_CLASS}
-              aria-label="停止生成"
-              title="停止生成（Esc）"
-              onClick={onAbort}
-            >
-              <Square className="size-3 fill-current" strokeWidth={0} />
-            </button>
+            <>
+              {/* 生成中发送键不消失：它现在是「排队发送」，插话走 Ctrl/Cmd+Enter */}
+              {onQueue === undefined ? null : (
+                <button
+                  type="button"
+                  className={SEND_BUTTON_CLASS}
+                  aria-label="排队发送"
+                  title="排队发送（Enter）；插话发送（Ctrl/Cmd+Enter）"
+                  disabled={!canSend}
+                  onClick={submit}
+                >
+                  <ArrowRight className="size-4" strokeWidth={2.5} />
+                </button>
+              )}
+              <button
+                type="button"
+                className={STOP_BUTTON_CLASS}
+                aria-label="停止生成"
+                title="停止生成（Esc）"
+                onClick={onAbort}
+              >
+                <Square className="size-3 fill-current" strokeWidth={0} />
+              </button>
+            </>
           ) : (
             <button
               type="button"
