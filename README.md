@@ -79,6 +79,7 @@ scoder（全称 **Super Coder**）是一款本地运行的 AI 编码桌面应用
 - 终端页签与终端内容都支持右键菜单：复制、选择全部、粘贴、清除、终止终端
 - 界面重载后，主进程里仍在运行的终端会重新挂回页签；每个 AI 对话只复用自己打开的终端，两个对话不会互抢输出
 - Windows 下设置页会自动探测 PowerShell 7 并预填 `pwsh.exe` 路径；未保存路径时回退系统自带 5.1
+- 终端里不显示 PowerShell 的预测性补全：启动时把 PSReadLine 的预测来源设为 `None`，敲 `python` 不会在光标后灰字补上历史里的 `-V`（PSReadLine 2.0 没有这个能力，按版本自动跳过）
 - 终端复制 / 粘贴统一使用 `Ctrl+Shift+C` / `Ctrl+Shift+V`（macOS 为 `Cmd+Shift+C` / `Cmd+Shift+V`）
 
 ### 本地数据

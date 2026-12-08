@@ -33,7 +33,11 @@ export function resolveInteractiveShell(owner: TerminalOwner = 'user'): ShellLau
   }
   if (process.platform === 'win32') {
     const { powershellPath } = getTerminalSettings()
-    return { file: detectPowerShell(powershellPath), args: ['-NoLogo'] }
+    // 带 -Command 就必须带 -NoExit，否则设完选项 PowerShell 直接退出
+    return {
+      file: detectPowerShell(powershellPath),
+      args: ['-NoLogo', '-NoExit', '-Command', PS_NO_PREDICTION]
+    }
   }
   return { file: process.env.SHELL || '/bin/bash', args: [] }
 }
@@ -50,7 +54,7 @@ function resolveAgentShell(): ShellLaunch {
     const { powershellPath } = getTerminalSettings()
     return {
       file: detectPowerShell(powershellPath),
-      args: ['-NoLogo', '-NoExit', '-Command', AGENT_POWERSHELL_PROMPT]
+      args: ['-NoLogo', '-NoExit', '-Command', `${AGENT_POWERSHELL_PROMPT}; ${PS_NO_PREDICTION}`]
     }
   }
   return {
@@ -81,6 +85,24 @@ const AGENT_POWERSHELL_PROMPT = [
   "[Console]::Write([char]27 + ']1337;Scoder;' + $code + [char]7);",
   '"PS $($ExecutionContext.SessionState.Path.CurrentLocation)> "',
   '}'
+].join(' ')
+
+/**
+ * PowerShell 启动时关掉 PSReadLine 的预测提示（光标后的灰字补全）。
+ *
+ * 终端的 PowerShell 照常加载用户的 $PROFILE，profile 一旦打开预测
+ * （`Set-PSReadLineOption -PredictionSource History` 或 `Plugin`），敲 `python`
+ * 时光标后面就会灰字接上历史里的 `-V`，按 Tab 还可能被这张候选顶掉。
+ * - `-Command` 在 profile 载入之后执行，所以这里的设置能盖住 profile 的选择；
+ * - 预测是 PSReadLine 2.2 才有的能力，Windows 自带 PowerShell 5.1 的
+ *   PSReadLine 2.0 没有 `-PredictionSource` 参数，先看模块版本再设置，
+ *   避免启动时闪一段红字；2.0 本身不显示灰字，跳过不会留下提示；
+ * - 用子作用域执行，临时变量不会落进用户终端的环境里。
+ */
+const PS_NO_PREDICTION = [
+  'Import-Module PSReadLine -ErrorAction SilentlyContinue;',
+  '& { $m = Get-Module PSReadLine;',
+  'if ($m -and $m.Version -ge [version]"2.2.0") { Set-PSReadLineOption -PredictionSource None } }'
 ].join(' ')
 
 /** shell 版本探测结果按可执行文件缓存：同一路径只跑一次进程 */
