@@ -876,6 +876,15 @@ function App(): React.JSX.Element {
     terminalPanelRef.current?.createSession()
   }, [openTerminal])
 
+  /** 文件树右键「在终端中打开」：展开命令行面板，并在目标目录新建一个终端会话 */
+  const handleOpenInTerminal = useCallback(
+    (directory: string): void => {
+      openTerminal()
+      terminalPanelRef.current?.createSession(directory)
+    },
+    [openTerminal]
+  )
+
   /**
    * 标题栏「打开浏览器」：打开或切回应用内浏览器页签（地址栏留空，由用户自己输入）。
    * 页签的新增/激活由主进程推送的 open 事件完成，这里只发起请求；
@@ -1061,6 +1070,7 @@ function App(): React.JSX.Element {
                 onEntryMoved={handleEntryMoved}
                 onEntryDeleted={handleEntryDeleted}
                 onSendToAi={handleAttachPathToAi}
+                onOpenInTerminal={handleOpenInTerminal}
                 onGitStatusesChange={handleGitStatusesChange}
                 onReopenProject={() => void handleOpenProject()}
               />

@@ -318,44 +318,50 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
     return session
   }, [openMenu])
 
-  /** 新建终端会话（标签）并激活；容器与 xterm 均为命令式创建，React 只渲染标签栏 */
-  const createSession = useCallback((): void => {
-    const session = mountSession()
-    if (!session) {
-      return
-    }
-    const title = resolveTerminalTitle()
-    sessionsRef.current.push(session)
-    setTabs((prev) => [...prev, { uid: session.uid, title }])
-    activateSession(session.uid)
+  /**
+   * 新建终端会话（标签）并激活；容器与 xterm 均为命令式创建，React 只渲染标签栏。
+   * directory 缺省时用项目根目录；文件树「在终端中打开」传入条目对应的目录。
+   */
+  const createSession = useCallback(
+    (directory?: string): void => {
+      const session = mountSession()
+      if (!session) {
+        return
+      }
+      const title = resolveTerminalTitle()
+      sessionsRef.current.push(session)
+      setTabs((prev) => [...prev, { uid: session.uid, title }])
+      activateSession(session.uid)
 
-    window.api
-      .createTerminal(cwdRef.current, session.term.cols, session.term.rows)
-      .then(({ id, shell }) => {
-        session.ptyId = id
-        // 版本探测在主进程完成：页签先用占位名，拿到回执后换成 ps+版本号
-        const title = terminalTitle(shell)
-        setTabs((prev) => prev.map((tab) => (tab.uid === session.uid ? { ...tab, title } : tab)))
-        // 回执期间容器可能已重新适配（如收起状态下新建、面板随即展开）：
-        // 按当前行列补一次尺寸同步，避免 pty 停留在创建时的旧尺寸
-        window.api.resizeTerminal(id, session.term.cols, session.term.rows)
-        // 回执前已到达的输出按 pty id 缓存，认领后按序回放
-        const buffered = pendingDataByPtyIdRef.current.get(id)
-        if (buffered) {
-          pendingDataByPtyIdRef.current.delete(id)
-          session.term.write(buffered.join(''))
-        }
-        // 启动即退出的极罕见场景：退出事件先于回执到达
-        const exit = pendingExitByPtyIdRef.current.get(id)
-        if (exit !== undefined) {
-          pendingExitByPtyIdRef.current.delete(id)
-          handlePtyExit(session, exit.exitCode, exit.closed)
-        }
-      })
-      .catch((reason: unknown) => {
-        session.term.write(`\x1b[31m终端启动失败：${extractErrorMessage(reason)}\x1b[0m\r\n`)
-      })
-  }, [activateSession, handlePtyExit, mountSession])
+      window.api
+        .createTerminal(directory ?? cwdRef.current, session.term.cols, session.term.rows)
+        .then(({ id, shell }) => {
+          session.ptyId = id
+          // 版本探测在主进程完成：页签先用占位名，拿到回执后换成 ps+版本号
+          const title = terminalTitle(shell)
+          setTabs((prev) => prev.map((tab) => (tab.uid === session.uid ? { ...tab, title } : tab)))
+          // 回执期间容器可能已重新适配（如收起状态下新建、面板随即展开）：
+          // 按当前行列补一次尺寸同步，避免 pty 停留在创建时的旧尺寸
+          window.api.resizeTerminal(id, session.term.cols, session.term.rows)
+          // 回执前已到达的输出按 pty id 缓存，认领后按序回放
+          const buffered = pendingDataByPtyIdRef.current.get(id)
+          if (buffered) {
+            pendingDataByPtyIdRef.current.delete(id)
+            session.term.write(buffered.join(''))
+          }
+          // 启动即退出的极罕见场景：退出事件先于回执到达
+          const exit = pendingExitByPtyIdRef.current.get(id)
+          if (exit !== undefined) {
+            pendingExitByPtyIdRef.current.delete(id)
+            handlePtyExit(session, exit.exitCode, exit.closed)
+          }
+        })
+        .catch((reason: unknown) => {
+          session.term.write(`\x1b[31m终端启动失败：${extractErrorMessage(reason)}\x1b[0m\r\n`)
+        })
+    },
+    [activateSession, handlePtyExit, mountSession]
+  )
 
   /**
    * 认领主进程已创建好的终端会话（AI 打开的常驻终端）。
@@ -427,7 +433,7 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
     [dropSessionView]
   )
 
-  // 供父级（全局快捷键 Ctrl+Shift+`）新建终端
+  // 供父级（标题栏按钮 / 全局快捷键 Ctrl+Shift+` / 文件树「在终端中打开」）新建终端
   useImperativeHandle(ref, () => ({ createSession }), [createSession])
 
   // 面板级单次订阅：输出/退出事件按 pty id 分发给对应会话
@@ -614,7 +620,7 @@ const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(functi
           <button
             type="button"
             className="inline-flex h-[22px] w-[22px] cursor-pointer items-center justify-center rounded-[3px] border-none bg-transparent p-0 text-[14px] leading-none text-dim transition-colors hover:bg-hover hover:text-fg"
-            onClick={createSession}
+            onClick={() => createSession()}
             title="新建终端（Ctrl+Shift+`）"
             aria-label="新建终端"
           >

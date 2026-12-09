@@ -29,6 +29,11 @@ export interface FileTreeProps {
   /** 把文件或目录作为上下文发送给 AI（添加到右侧输入区）；目录只提供路径与类型 */
   onSendToAi: (path: string, isDirectory: boolean) => void
   /**
+   * 在命令行面板里为目标条目打开一个终端：目录用自身，文件用其所在目录。
+   * 由外部展开面板并在该目录新建终端会话。
+   */
+  onOpenInTerminal: (directory: string) => void
+  /**
    * Git 状态快照变化时上报给 App（root 为快照所属工作区）：
    * 编辑器页签等界面复用同一份状态，避免重复订阅主进程。
    */

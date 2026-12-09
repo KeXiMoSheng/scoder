@@ -297,6 +297,7 @@ export default function FileTree({
   onEntryMoved,
   onEntryDeleted,
   onSendToAi,
+  onOpenInTerminal,
   onGitStatusesChange,
   onReopenProject
 }: FileTreeProps): React.JSX.Element {
@@ -1055,6 +1056,15 @@ export default function FileTree({
           disabledReason: '当前目录没有相对路径',
           onSelect: () =>
             void navigator.clipboard.writeText(relativePathNative(targetPath, rootPath))
+        },
+        null,
+        {
+          id: 'open-in-terminal',
+          label: '在终端中打开',
+          // 文件取其所在目录；被 Git 补出来的已删除目录磁盘上已不存在，pty 无法在其中启动
+          disabled: target.isDirectory && target.gitDeleted === true,
+          disabledReason: '该目录已删除，不能在此打开终端',
+          onSelect: () => onOpenInTerminal(target.isDirectory ? targetPath : dirname(targetPath))
         },
         null,
         {

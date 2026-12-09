@@ -16,6 +16,10 @@ export interface TerminalPanelProps {
 
 /** 通过 ref 暴露的命令式接口 */
 export interface TerminalPanelHandle {
-  /** 新建一个终端会话并激活（供全局快捷键 Ctrl+Shift+` 调用） */
-  createSession: () => void
+  /**
+   * 新建一个终端会话并激活。
+   * directory 缺省时用项目根目录（标题栏按钮 / 全局快捷键 Ctrl+Shift+`）；
+   * 文件树「在终端中打开」传入条目自身或文件所在目录。
+   */
+  createSession: (directory?: string) => void
 }
