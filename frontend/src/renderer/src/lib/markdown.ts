@@ -16,10 +16,20 @@ function toDirectoryUrl(path: string): string {
 
 /**
  * 把 Markdown 中的图片地址解析为可加载的 URL：
- * 远程地址与 data: 内嵌图片原样保留，相对路径基于 Markdown 文件所在目录解析为 file://
+ * 远程地址与 data: 内嵌图片原样保留；协议相对地址（//host/a.png）补成 https，
+ * 因为直接按 file:// 解析会得到 file://host/a.png；相对路径基于源文件目录解析为 file://
  */
 function resolveImageSrc(src: string | null, basePath?: string): string | null {
-  if (!src || /^[a-z][a-z0-9+.-]*:/i.test(src) || !basePath) {
+  if (!src) {
+    return null
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src)) {
+    return null
+  }
+  if (src.startsWith('//')) {
+    return `https:${src}`
+  }
+  if (!basePath) {
     return null
   }
   try {
