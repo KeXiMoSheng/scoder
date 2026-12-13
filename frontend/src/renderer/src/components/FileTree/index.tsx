@@ -1024,24 +1024,14 @@ export default function FileTree({
       contextMenuEntries = [
         ...createEntries,
         {
+          id: 'reveal',
+          label: '在文件资源管理器中显示',
+          onSelect: () => void handleMenuReveal(targetPath)
+        },null,
+        {
           id: 'send-to-ai',
           label: '发送给 AI',
           onSelect: () => onSendToAi(targetPath, target.isDirectory)
-        },
-        null,
-        {
-          id: 'rename',
-          label: '重命名',
-          disabled: opDisabled,
-          disabledReason: opDisabledReason,
-          onSelect: () => handleMenuRename(targetPath)
-        },
-        {
-          id: 'delete',
-          label: '删除',
-          disabled: opDisabled,
-          disabledReason: opDisabledReason,
-          onSelect: () => void handleMenuDelete(targetPath)
         },
         null,
         {
@@ -1068,10 +1058,19 @@ export default function FileTree({
         },
         null,
         {
-          id: 'reveal',
-          label: '在文件资源管理器中显示',
-          onSelect: () => void handleMenuReveal(targetPath)
-        }
+          id: 'rename',
+          label: '重命名',
+          disabled: opDisabled,
+          disabledReason: opDisabledReason,
+          onSelect: () => handleMenuRename(targetPath)
+        },
+        {
+          id: 'delete',
+          label: '删除',
+          disabled: opDisabled,
+          disabledReason: opDisabledReason,
+          onSelect: () => void handleMenuDelete(targetPath)
+        },
       ]
     }
   }

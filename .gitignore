@@ -38,3 +38,5 @@ Thumbs.db
 deepseek-harness/
 examples/
 .playwright-mcp
+.dsh
+.qoder
