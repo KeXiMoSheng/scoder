@@ -22,6 +22,7 @@ import { browserManager } from './browser/manager'
 import { disposeAllFileStreams, registerFileStreamHandlers } from './files/stream'
 import { decodeWholeText, TextStreamError } from './files/textStream'
 import { BINARY_SAMPLE_BYTES, isBinarySample } from './files/encoding'
+import { handleLocalFileRequests, registerLocalFileScheme } from './files/localProtocol'
 import { isTextEncodingId } from '../shared/files/encoding'
 import { createSearchMatcher } from '../shared/files/types'
 import { disposeAllFileWrites, registerFileWriteHandlers } from './files/write'
@@ -60,6 +61,10 @@ app.commandLine.appendSwitch('js-flags', '--max-old-space-size=8192')
 // 开发版标识：electron-vite dev 热重载模式，或 dev 通道打包产物（版本号带 -dev.<时间戳>，见 scripts/dist.mjs）
 // 注意：打包后 is.dev 恒为 false，dev 通道必须靠版本号后缀区分，否则调试快捷键会被禁用
 const isDevChannel = is.dev || app.getVersion().includes('-dev')
+
+// 本地文件协议（scoder-file://）必须在 app ready 之前登记为 privileged 方案，
+// 否则渲染进程加载本地图片时协议不会被当作标准方案，fetch 也读不到 file:// 内容
+registerLocalFileScheme()
 
 /**
  * 文件树里不显示的条目名，来自「设置 → 文件与编辑器 → 文件树」。
@@ -588,6 +593,8 @@ app.whenReady().then(() => {
   // 禁用原生应用菜单：Alt 不再弹出系统原生菜单栏（配合下方 autoHideMenuBar，彻底隐藏菜单）
   Menu.setApplicationMenu(null)
 
+  // 本地文件协议：Markdown 预览里的图片统一走 scoder-file://，开发态与打包后行为一致
+  handleLocalFileRequests()
   registerFileSystemHandlers()
   // 目录监听：渲染进程同步已加载目录，主进程在条目变化时推送，供文件树自动刷新
   registerDirectoryWatchHandlers()

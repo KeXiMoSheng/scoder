@@ -5,6 +5,7 @@ import { Check, ChevronDown, Files, type LucideIcon } from 'lucide-react'
 import MarkdownIt, { type Token } from 'markdown-it'
 import { basename } from './filePath'
 import { resolveMarkdownLanguage } from './language'
+import { LOCAL_FILE_URL_PREFIX } from '@shared/files/localProtocol'
 
 /** 把本地目录转成 file:// URL（保留末尾斜杠，供相对地址解析） */
 function toDirectoryUrl(path: string): string {
@@ -17,23 +18,32 @@ function toDirectoryUrl(path: string): string {
 /**
  * 把 Markdown 中的图片地址解析为可加载的 URL：
  * 远程地址与 data: 内嵌图片原样保留；协议相对地址（//host/a.png）补成 https，
- * 因为直接按 file:// 解析会得到 file://host/a.png；相对路径基于源文件目录解析为 file://
+ * 因为直接按 file:// 解析会得到 file://host/a.png；相对路径基于源文件目录解析，
+ * 再与 file:// 地址一起改写成 scoder-file://local —— 开发态页面在 http 源上，
+ * Chromium 不允许加载 file:// 子资源，自定义协议才能让两种模式都显示本地图片
  */
 function resolveImageSrc(src: string | null, basePath?: string): string | null {
   if (!src) {
     return null
   }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(src)) {
-    return null
-  }
   if (src.startsWith('//')) {
     return `https:${src}`
+  }
+  if (/^file:/i.test(src)) {
+    try {
+      return `${LOCAL_FILE_URL_PREFIX}${new URL(src).pathname}`
+    } catch {
+      return null
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src)) {
+    return null
   }
   if (!basePath) {
     return null
   }
   try {
-    return new URL(src, toDirectoryUrl(basePath)).href
+    return `${LOCAL_FILE_URL_PREFIX}${new URL(src, toDirectoryUrl(basePath)).pathname}`
   } catch {
     return null
   }
@@ -164,9 +174,10 @@ function parseLinkTarget(raw: string): FileTarget | null {
   return target
 }
 
-// html: false 表示不解析内联 HTML：文件内容与 AI 输出都可能夹带任意标签，
-// 禁用后所有 HTML 按文本转义，避免脚本注入渲染进程
-const md = new MarkdownIt({ html: false, linkify: true })
+// html: true 让 README 一类文档里的原始 HTML（<img>、<div align> 等）照常生效；
+// 渲染进程 CSP 已禁止内联脚本与内联事件处理器，注入面收敛在资源加载与样式上，
+// 原始 HTML 里的 <img src> 会像 Markdown 图片一样按源文件目录解析（见 rewriteHtmlImages）
+const md = new MarkdownIt({ html: true, linkify: true })
 
 /**
  * 分栏滚动同步用的源码行锚点：markdown-it 的块级 token 带有 map（0 起的行号区间），
@@ -228,7 +239,7 @@ md.renderer.rules.fence = (tokens, idx) => {
   )
 }
 
-// 图片：相对路径重写为 file:// 绝对地址，否则渲染进程会以页面所在目录为基准解析
+// 图片：相对路径重写为 scoder-file:// 绝对地址，否则渲染进程会以页面所在目录为基准解析
 const defaultImageRule = md.renderer.rules.image
 
 md.renderer.rules.image = (tokens, idx, options, env, self) => {
@@ -241,6 +252,37 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   }
   // 交给默认规则：它会用图片描述补齐 alt（renderToken 不会）
   return defaultImageRule(tokens, idx, options, env, self)
+}
+
+/**
+ * 原始 HTML 里的 <img>：html: true 时 markdown-it 把整段 HTML 原样输出，
+ * 不经过上面的 image 规则，相对路径会被当成页面地址解析（README 的本地截图因此 404）。
+ * 这里只改 src 属性，width / alt / 内联样式等其他写法原样保留。
+ */
+const HTML_IMAGE_TAG = /<img\b[^>]*>/gi
+const HTML_IMAGE_SRC = /(\bsrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
+
+function rewriteHtmlImages(html: string, basePath?: string): string {
+  return html.replace(HTML_IMAGE_TAG, (tag) =>
+    tag.replace(
+      HTML_IMAGE_SRC,
+      (whole, prefix: string, doubleQuoted?: string, singleQuoted?: string, bare?: string) => {
+        const value = doubleQuoted ?? singleQuoted ?? bare
+        const resolved = value === undefined ? null : resolveImageSrc(value, basePath)
+        return resolved === null ? whole : `${prefix}"${resolved}"`
+      }
+    )
+  )
+}
+
+md.renderer.rules.html_block = (tokens, idx, _options, env) => {
+  const basePath = typeof env?.basePath === 'string' ? env.basePath : undefined
+  return rewriteHtmlImages(tokens[idx].content, basePath)
+}
+
+md.renderer.rules.html_inline = (tokens, idx, _options, env) => {
+  const basePath = typeof env?.basePath === 'string' ? env.basePath : undefined
+  return rewriteHtmlImages(tokens[idx].content, basePath)
 }
 
 /** 文本是否位于链接文字内：链接整体由 link_open 规则接管，避免嵌套可点击元素 */
