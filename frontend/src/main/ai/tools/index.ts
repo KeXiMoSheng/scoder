@@ -9,6 +9,7 @@ import { createReadTool } from './read'
 import { ToolRegistry } from './registry'
 import { createGlobTool, createGrepTool } from './search'
 import { createBashTool } from './shell'
+import { createSkillTool } from './skill'
 import { createTodoTool } from './todo'
 import { createTerminalTools } from './terminal'
 import { createWriteTool } from './write'
@@ -16,7 +17,8 @@ import { memoryService } from '../../memory/service'
 
 /**
  * 装配工具集：只读的 read / read_image / list / glob / grep，执行命令的 bash，
- * 写入的 write / edit，主动询问用户的 ask_user_question，以及规划用的 todo_write，以及前端自测用的浏览器工具。
+ * 写入的 write / edit，主动询问用户的 ask_user_question，规划用的 todo_write，
+ * 按需加载任务指令的 skill，以及前端自测用的浏览器工具。
  * 长期记忆的 memory_write / memory_search / memory_forget 读写本地记忆库，跨会话生效。
  * 常驻终端 terminal_* 在命令行面板里的同一个 shell 中执行命令，不设超时，适合长期运行的服务。
  * 写工具的安全性来自“先读后改”（ctx.observation），而不是审批弹窗；
@@ -42,6 +44,7 @@ export function createToolRegistry(): ToolRegistry {
   for (const tool of createMemoryTools(memoryService)) {
     registry.register(tool)
   }
+  registry.register(createSkillTool())
   for (const tool of createBrowserTools()) {
     registry.register(tool)
   }

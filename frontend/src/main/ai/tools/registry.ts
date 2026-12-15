@@ -3,6 +3,7 @@ import type { ObservationStore } from '../fs/observation'
 import type { FileSystemService } from '../fs/service'
 import type { ToolImageRef } from '../images/types'
 import type { QuestionBroker } from '../questions/broker'
+import type { SkillRecord } from '../skills/discover'
 
 /** 工具执行上下文：由循环在每次调用时构造，工具不得跨调用缓存 */
 export interface ToolContext {
@@ -26,6 +27,11 @@ export interface ToolContext {
    * 图片类工具据此在注册表之外再做一次门禁：即使调用绕过工具声明也要被拒绝。
    */
   supportsVision: boolean
+  /**
+   * 本轮可用的技能：与系统提示里的技能清单同源（见 loop/agentLoop.ts）。
+   * skill 工具只按名字取用，不再自己扫盘，避免「提示里列了」和「加载得到」两套口径。
+   */
+  skills: readonly SkillRecord[]
 }
 
 /** 一次落盘改动的基线信息：循环据此为本轮第一次改动保存快照 */

@@ -106,6 +106,7 @@ export default function AiChatPanel({
         disabled={disabled}
         running={running}
         usage={usage}
+        projectPath={cwd}
         canCreateSession={cwd !== null}
         onCreateSession={onCreateSession}
         attachments={attachments}

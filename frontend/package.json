@@ -36,7 +36,8 @@
     "test:steering": "rolldown scripts/steering-smoke.ts --format cjs --platform node --external electron --file .steering-smoke/steering.cjs && node .steering-smoke/steering.cjs",
     "test:memory": "rolldown scripts/memory-smoke.ts --format cjs --platform node --file .memory-smoke/memory.cjs && node .memory-smoke/memory.cjs",
     "test:terminal": "rolldown scripts/terminal-smoke.ts --format cjs --platform node --external \"node-pty\" --file .terminal-smoke/terminal.cjs && node .terminal-smoke/terminal.cjs",
-    "test:browser": "rolldown scripts/browser-smoke.ts --format cjs --platform node --external electron --file .browser-smoke/browser.cjs && node scripts/run-browser-smoke.mjs"
+    "test:browser": "rolldown scripts/browser-smoke.ts --format cjs --platform node --external electron --file .browser-smoke/browser.cjs && node scripts/run-browser-smoke.mjs",
+    "test:skill": "rolldown scripts/skill-smoke.ts --format cjs --platform node --file .skill-smoke/smoke.cjs && node .skill-smoke/smoke.cjs"
   },
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.2",

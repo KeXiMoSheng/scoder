@@ -121,6 +121,12 @@ export const TOOL_ROW_DEFINITIONS: Record<string, ToolRowDefinition> = {
     summaryKeys: ['file_path'],
     filePathSummary: true
   },
+  // 技能加载：摘要就是技能名，展开体是指令正文（卡片 body 已由主进程去壳）
+  skill: {
+    variant: 'read',
+    title: '加载技能',
+    summaryKeys: ['name']
+  },
   todo_write: {
     variant: 'todo',
     title: '更新任务清单'

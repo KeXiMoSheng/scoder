@@ -23,6 +23,8 @@ import type { SessionStore } from '../session/store'
 import { generateTitle } from '../session/title'
 import type { SessionBlock } from '../session/types'
 import { attachmentsOf, imageRefsOf, modelTextOf, textOf } from '../session/view'
+import type { SkillRecord } from '../skills/discover'
+import { parseSkillCommands, renderSkillInstructions, unknownSkillMessage } from '../skills/command'
 import { errorMessage, type ToolExecutionResult, type ToolRegistry } from '../tools/registry'
 import type { QuestionBroker } from '../questions/broker'
 import type { McpPromptServer } from '../../../shared/mcp/types'
@@ -75,6 +77,11 @@ export interface RunTurnOptions {
    */
   memory?: MemoryPromptContext
   /**
+   * 本轮可用的技能（已按用户偏好过滤）：清单进系统提示，正文由 skill 工具按名字取用。
+   * 由调用方在每轮开头读取（见 main/ai/index.ts）：循环自己不碰数据库，也不扫盘。
+   */
+  skills?: readonly SkillRecord[]
+  /**
    * 本轮模型的输入能力：决定下发哪些工具、历史图片怎么重放、提示词写哪几段。
    * 由调用方解析后传入（见 capabilities.ts），循环本身不判断模型。
    */
@@ -106,9 +113,15 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
     signal,
     settings,
     capabilities,
-    memory = DEFAULT_MEMORY_CONTEXT
+    memory = DEFAULT_MEMORY_CONTEXT,
+    skills = []
   } = options
   const { vision: supportsVision } = capabilities
+  // 消息开头的 /名字：未知命令先拒绝，免得模型收到一条自己也看不懂的指令
+  const commands = parseSkillCommands(request.prompt, skills)
+  if (commands.unknown.length > 0) {
+    throw new Error(unknownSkillMessage(commands.unknown, skills))
+  }
   // 先落盘上一轮遗留的未闭合标记，再据此算出本轮编号
   const state = await sessions.ensure(request.cwd, request.sessionId)
   await sessions.settle(request.cwd, request.sessionId)
@@ -147,13 +160,16 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
   ) {
     throw new Error('当前模型不支持图片输入，无法发送粘贴的图片')
   }
+  // 技能清单由调用方在每轮开头读好：新增、删除或停用一个技能，下一条消息就生效
   const messages = await initialMessages(
     sessions,
     request,
     initialBlocks,
     options.mcpServers ?? [],
     supportsVision,
-    memory
+    memory,
+    skills,
+    commands.invoked
   )
   // 文本模型不下发 read_image：工具列表里没有它，模型就不会为一次注定失败的调用付费
   const tools = toOpenAiTools(
@@ -222,7 +238,8 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
         cwd: request.cwd,
         sessionId: request.sessionId,
         emit,
-        loadImage: supportsVision ? readToolImageDataUrl : undefined
+        loadImage: supportsVision ? readToolImageDataUrl : undefined,
+        skills
       })
 
       step += 1
@@ -247,7 +264,8 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
         signal,
         supportsVision,
         guard,
-        stepImages: []
+        stepImages: [],
+        skills
       }
 
       const pending = new Map<number, PendingCall>()
@@ -394,6 +412,9 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
  * 系统提示不入库，改 prompt.ts 后对所有历史会话立即生效。
  * @param blocks 本轮用户输入的内容块（历史里的附件已由重放展开）
  * @param supportsVision 当前模型能否看图：决定提示词里的看图规则与历史图片是否重放
+ * @param memory 本轮的记忆上下文：已保存的记忆与两个开关
+ * @param skills 本轮发现的技能：清单进系统提示，正文由 skill 工具按需取用
+ * @param invoked 消息开头的 /名字 命中的技能：正文直接下发，不经模型自行决定
  */
 async function initialMessages(
   sessions: SessionStore,
@@ -401,7 +422,9 @@ async function initialMessages(
   blocks: readonly SessionBlock[],
   mcpServers: readonly McpPromptServer[],
   supportsVision: boolean,
-  memory: MemoryPromptContext
+  memory: MemoryPromptContext,
+  skills: readonly SkillRecord[],
+  invoked: readonly SkillRecord[]
 ): Promise<ChatMessage[]> {
   // 文本模型不回放历史图片：它们本来就看不了，发过去只会被网关拒绝
   const loadImage = supportsVision ? readToolImageDataUrl : undefined
@@ -413,11 +436,19 @@ async function initialMessages(
       process.platform,
       mcpServers,
       { vision: supportsVision },
-      memory
+      memory,
+      skills
     )
   }
+  // /名字 点名的技能：正文插在用户消息之前，与 skill 工具加载到的内容同源
+  const instructions = renderSkillInstructions(invoked)
   const userMessage = await toUserMessage(blocks, loadImage)
-  return [systemMessage, ...history, userMessage]
+  return [
+    systemMessage,
+    ...history,
+    ...(instructions === undefined ? [] : [{ role: 'user' as const, content: instructions }]),
+    userMessage
+  ]
 }
 
 /**
@@ -443,6 +474,7 @@ async function toUserMessage(
 /**
  * 把收件箱里的插话并进当前对话。
  * 送达顺序与入队顺序一致：先写入日志，再通知界面，最后追加到下一条模型请求。
+ * 插话里写 `/名字` 与正式消息同一套口径：正文随这条插话一起进请求，不落盘。
  * @param options 收件箱、正在拼装的请求消息与落盘所需的会话信息
  */
 async function claimSteers(options: {
@@ -453,13 +485,20 @@ async function claimSteers(options: {
   sessionId: string
   emit: (event: AiEvent) => void
   loadImage: ImageRefLoader | undefined
+  /** 本轮可用的技能：插话开头的 /名字 据此加载正文 */
+  skills: readonly SkillRecord[]
 }): Promise<void> {
-  const { inbox, messages, sessions, cwd, sessionId, emit, loadImage } = options
+  const { inbox, messages, sessions, cwd, sessionId, emit, loadImage, skills } = options
   if (!inbox.hasSteers) {
     return
   }
   const claimed: PendingMessage[] = inbox.claimSteers()
   for (const message of claimed) {
+    const invoked = parseSkillCommands(modelTextOf(message.content), skills).invoked
+    const instructions = renderSkillInstructions(invoked)
+    if (instructions !== undefined) {
+      messages.push({ role: 'user', content: instructions })
+    }
     messages.push(await toUserMessage(message.content, loadImage))
     await sessions.record(cwd, sessionId, [
       { type: 'user/message', data: { content: [...message.content], steering: true } }
@@ -572,6 +611,8 @@ interface CallContext {
   guard: RepeatCallGuard
   /** 本步工具产出的图片：全部工具执行完后统一附进下一条用户消息 */
   stepImages: ToolImageRef[]
+  /** 本轮可用的技能：进 ToolContext，供 skill 工具按名字取用 */
+  skills: readonly SkillRecord[]
 }
 
 /**
@@ -602,7 +643,8 @@ async function executeCall(
     questions: context.questions,
     observation,
     signal,
-    supportsVision: context.supportsVision
+    supportsVision: context.supportsVision,
+    skills: context.skills
   })
   await writeToolResult(call, result, messages, context)
 

@@ -34,6 +34,7 @@ import type {
 import type { McpProbeResult, McpServerConfig, McpServerInput, McpServerView } from './mcp/types'
 import type { MemoryEntry, MemoryFilter, MemoryInput } from './memory/types'
 import type { MemoryRuntimeSettings } from './memory/settings'
+import type { SkillImportResult, SkillInstallTarget, SkillSource, SkillView } from './skills/types'
 import type { TerminalSettings } from './terminal/settings'
 import type {
   TerminalCreateResult,
@@ -205,6 +206,14 @@ export interface ScoderAPI {
   getAiRuntimeSettings: () => Promise<AiRuntimeSettings>
   /** 保存 AI 运行参数，返回校验并落库后的结果 */
   saveAiRuntimeSettings: (input: AiRuntimeSettings) => Promise<AiRuntimeSettings>
+  /** 列出当前工作区（含用户级）可发现的技能；cwd 为 null 时只列用户级技能 */
+  listSkills: (cwd: string | null) => Promise<SkillView[]>
+  /** 启用/禁用单个技能（落库），返回更新后的完整列表；下一条消息生效 */
+  setSkillEnabled: (cwd: string | null, name: string, enabled: boolean) => Promise<SkillView[]>
+  /** 导入技能压缩包到指定来源（设置页先选项目级/用户级），返回导入结果与更新后的完整列表 */
+  importSkills: (cwd: string | null, target: SkillInstallTarget) => Promise<SkillImportResult>
+  /** 删除一个技能（确认框由设置页弹），返回删除后重新发现的完整列表 */
+  deleteSkill: (cwd: string | null, name: string, source: SkillSource) => Promise<SkillView[]>
   /** 读取全部 MCP 服务端配置及其当前连接状态 */
   listMcpServers: () => Promise<McpServerView[]>
   /** 新建 MCP 服务端配置；保存后立即尝试连接 */

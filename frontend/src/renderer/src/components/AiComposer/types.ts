@@ -1,6 +1,20 @@
 /** AiComposer 组件的对外类型定义 */
 import type { AiAttachment, AiCompactionResult, AiContextUsage } from '@shared/ai/types'
 
+/** `/` 命令菜单的打开状态：触发片段的位置与键盘高亮项 */
+export interface SkillMenuState {
+  /** 菜单所属的工作区根目录：切项目后旧菜单直接失效 */
+  path: string | null
+  /** 触发词后面已经输入的命令名片段，用于过滤候选 */
+  query: string
+  /** 触发词 `/` 在草稿里的起点：选中后把 [start, end) 换成 `/名字 ` */
+  start: number
+  /** 触发词到光标的终点 */
+  end: number
+  /** 键盘高亮的候选下标 */
+  active: number
+}
+
 export interface AiComposerProps {
   /** 没有可用会话时禁用输入与发送 */
   disabled?: boolean
@@ -8,6 +22,8 @@ export interface AiComposerProps {
   running?: boolean
   /** 当前会话上下文用量；null 表示尚未载入 */
   usage: AiContextUsage | null
+  /** 当前项目根目录：`/` 命令菜单据此列出该工作区已启用的技能 */
+  projectPath: string | null
   /** 有打开的项目时才能新建会话 */
   canCreateSession: boolean
   /** 新建一个会话（上下文用量面板里的快捷入口） */

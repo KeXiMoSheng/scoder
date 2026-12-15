@@ -9,6 +9,7 @@ import MemorySettings from '../MemorySettings'
 import ModelImport from '../ModelImport'
 import ModelSettings from '../ModelSettings'
 import SettingsSidebar from '../SettingsSidebar'
+import SkillsSettings from '../SkillsSettings'
 import TerminalSettings from '../TerminalSettings'
 import ThemeSettings from '../ThemeSettings'
 import {
@@ -29,6 +30,7 @@ const SECTION_LABELS: Record<SettingsSectionId, string> = {
   models: '模型',
   import: '一键导入模型',
   ai: 'AI 助手',
+  skills: '技能',
   memory: '记忆',
   mcp: 'MCP 服务',
   themes: '主题',
@@ -75,6 +77,7 @@ export default function SettingsPage({
           {section === 'models' ? <ModelSettings onOpenImport={openImport} /> : null}
           {section === 'import' ? <ModelImport onOpenModels={openModels} /> : null}
           {section === 'ai' ? <AiSettings /> : null}
+          {section === 'skills' ? <SkillsSettings projectPath={projectPath} /> : null}
           {section === 'memory' ? <MemorySettings projectPath={projectPath} /> : null}
           {section === 'mcp' ? <McpSettings /> : null}
           {section === 'themes' ? <ThemeSettings /> : null}

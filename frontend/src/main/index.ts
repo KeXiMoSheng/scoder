@@ -16,6 +16,7 @@ import icon from '../../resources/icon.png?asset'
 import { closeDatabase, getFileSettings, initDatabase, registerDatabaseHandlers } from './db'
 import { abortAllAiRuns, registerAiHandlers } from './ai'
 import { registerAppHandlers } from './app'
+import { registerSkillHandlers } from './skills/ipc'
 import { registerBrowserHandlers } from './browser/ipc'
 import { browserManager } from './browser/manager'
 import { disposeAllFileStreams, registerFileStreamHandlers } from './files/stream'
@@ -587,6 +588,8 @@ app.whenReady().then(() => {
   registerAiHandlers()
   // MCP：注册设置面板通道，并按已保存的配置挂载连接（工具注册进共享注册表）
   initMcp()
+  // 技能：设置页的技能清单与启用偏好（禁用名单落库，AI 每轮读取）
+  registerSkillHandlers()
 
   // 快捷键策略（dev 通道自行接管，避免打包后 watchWindowShortcuts 按生产策略屏蔽调试快捷键）：
   // - 开发版：F12 或 Ctrl+Shift+I（macOS 为 Cmd+Alt+I）切换开发者工具

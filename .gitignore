@@ -19,7 +19,7 @@ frontend/.steering-smoke/
 frontend/.browser-smoke/
 frontend/.memory-smoke/
 frontend/.terminal-smoke/
-
+frontend/.skill-smoke/
 # 环境变量与本地配置（保留 *.example 模板）
 .env
 .env.*

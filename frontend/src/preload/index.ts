@@ -33,6 +33,8 @@ import type { FileSettings } from '../shared/files/settings'
 import { MODEL_CONFIG_CHANNELS } from '../shared/model-config/events'
 import type { ModelConfigInput, RemoteModelListRequest } from '../shared/model-config/types'
 import { MCP_CHANNELS } from '../shared/mcp/events'
+import { SKILL_CHANNELS } from '../shared/skills/events'
+import type { SkillInstallTarget, SkillSource } from '../shared/skills/types'
 import type { McpServerInput, McpServerView } from '../shared/mcp/types'
 import { MEMORY_CHANNELS } from '../shared/memory/events'
 import { MEMORY_SETTINGS_CHANNELS } from '../shared/memory/settings'
@@ -273,6 +275,14 @@ const api: ScoderAPI = {
   getAiRuntimeSettings: () => ipcRenderer.invoke(AI_RUNTIME_CHANNELS.get),
   saveAiRuntimeSettings: (input: AiRuntimeSettings) =>
     ipcRenderer.invoke(AI_RUNTIME_CHANNELS.save, input),
+  // 技能：设置页列出磁盘上发现的技能并切换启用状态，禁用名单落库
+  listSkills: (cwd: string | null) => ipcRenderer.invoke(SKILL_CHANNELS.list, cwd),
+  setSkillEnabled: (cwd: string | null, name: string, enabled: boolean) =>
+    ipcRenderer.invoke(SKILL_CHANNELS.setEnabled, cwd, name, enabled),
+  importSkills: (cwd: string | null, target: SkillInstallTarget) =>
+    ipcRenderer.invoke(SKILL_CHANNELS.importArchive, cwd, target),
+  deleteSkill: (cwd: string | null, name: string, source: SkillSource) =>
+    ipcRenderer.invoke(SKILL_CHANNELS.delete, cwd, name, source),
   // MCP 服务端：配置落在主进程 SQLite，连接与工具由主进程持有
   listMcpServers: () => ipcRenderer.invoke(MCP_CHANNELS.list),
   createMcpServer: (input: McpServerInput) => ipcRenderer.invoke(MCP_CHANNELS.create, input),

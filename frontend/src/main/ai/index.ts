@@ -54,6 +54,8 @@ import { assertSessionId, SESSIONS_DIR_NAME } from './session/jsonl'
 import { SessionStore } from './session/store'
 import type { SessionBlock, SessionEvent } from './session/types'
 import { attachmentsOf, modelTextOf, textOf, toMessageViews } from './session/view'
+import { loadActiveSkills } from './skills/loader'
+import { parseSkillCommands, unknownSkillMessage } from './skills/command'
 import { errorMessage } from './tools/registry'
 
 /**
@@ -161,6 +163,8 @@ export function registerAiHandlers(): void {
   ipcMain.handle(AI_CHANNELS.send, async (event, request: AiSendRequest): Promise<void> => {
     // 渲染进程输入一律视为不可信，先校验再落任何状态
     validateRequest(request)
+    // 消息开头的 /名字 先在这里校验：写错名字立刻退回输入框，而不是等一轮开跑才报错
+    await assertSkillCommands(request.prompt, request.cwd)
     if (running.has(request.sessionId)) {
       throw new Error('该会话已有一轮对话正在执行：Enter 排队，Ctrl/Cmd+Enter 插话')
     }
@@ -220,6 +224,8 @@ export function registerAiHandlers(): void {
    */
   ipcMain.handle(AI_CHANNELS.enqueue, async (_event, request: AiEnqueueRequest): Promise<void> => {
     validateEnqueue(request)
+    // 排队 / 插话同样支持 /名字：先校验，未送达时文本会退回输入框
+    await assertSkillCommands(request.prompt, request.cwd)
     const entry = running.get(request.sessionId)
     if (entry === undefined) {
       throw new Error('当前没有正在生成的一轮对话，可直接发送消息')
@@ -714,6 +720,8 @@ async function startTurn(options: {
           autoGenerate: memorySettings.autoGenerate,
           retrieval: memorySettings.retrieval
         },
+        // 技能清单每轮现扫并按设置页的启用偏好过滤：改完下一条消息生效
+        skills: await loadActiveSkills(request.cwd),
         capabilities: resolveModelCapabilities(model),
         emit: emitWithCollect,
         signal
@@ -840,6 +848,25 @@ function validateEnqueue(request: AiEnqueueRequest): void {
   const attachments = validateAttachments(request.attachments)
   if (request.prompt.trim().length === 0 && attachments.images === 0) {
     throw new Error('消息内容不能为空')
+  }
+}
+
+/**
+ * 校验消息开头的技能命令。
+ * 只有以 `/` 开头的消息才可能是命令，所以普通消息不会为此多扫一次技能目录；
+ * 写了 `/名字` 却没有这个可用技能时直接拒绝，前端据此把文本退回输入框。
+ * @param prompt 消息正文
+ * @param cwd 会话的工作区根目录
+ * @throws Error 写了不存在的技能命令
+ */
+async function assertSkillCommands(prompt: string, cwd: string): Promise<void> {
+  if (!prompt.trimStart().startsWith('/')) {
+    return
+  }
+  const skills = await loadActiveSkills(cwd)
+  const { unknown } = parseSkillCommands(prompt, skills)
+  if (unknown.length > 0) {
+    throw new Error(unknownSkillMessage(unknown, skills))
   }
 }
 

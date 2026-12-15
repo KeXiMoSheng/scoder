@@ -5,6 +5,8 @@ import {
   MEMORY_SCOPE_LABELS,
   type MemoryEntry
 } from '../../shared/memory/types'
+import type { SkillRecord } from './skills/discover'
+import { renderSkillCatalog } from './skills/render'
 
 /** 提示词里单条记忆正文的展示长度：长记忆只带开头，细节交给 memory_search */
 const MEMORY_ENTRY_PROMPT_CHARS = 200
@@ -45,13 +47,15 @@ export interface PromptCapabilities {
  * @param mcpServers 当前已连接的 MCP 服务端；为空时不出现 MCP 段落
  * @param capabilities 当前模型具备的能力；缺省按「不能看图」处理
  * @param memory 进入本轮提示的记忆上下文：条目与两个开关
+ * @param skills 本轮发现的技能；为空时不出现技能段落
  */
 export function buildSystemPrompt(
   cwd: string,
   platform: NodeJS.Platform = process.platform,
   mcpServers: readonly McpPromptServer[] = [],
   capabilities: PromptCapabilities = { vision: false },
-  memory: MemoryPromptContext = DEFAULT_MEMORY_CONTEXT
+  memory: MemoryPromptContext = DEFAULT_MEMORY_CONTEXT,
+  skills: readonly SkillRecord[] = []
 ): string {
   const sections = [
     roleSection(cwd),
@@ -73,6 +77,10 @@ export function buildSystemPrompt(
     sections.push(mcp)
   }
   sections.push(memorySection(memory))
+  // 技能清单放在最后一段规则之前：只在有技能时出现，列的是「还能加载什么」
+  if (skills.length > 0) {
+    sections.push(renderSkillCatalog(skills))
+  }
   sections.push(styleSection())
   return sections.join('\n\n')
 }

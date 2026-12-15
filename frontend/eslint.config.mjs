@@ -19,7 +19,8 @@ export default defineConfig(
       '**/.compaction-smoke',
       '**/.browser-smoke',
       '**/.memory-smoke',
-      '**/.terminal-smoke'
+      '**/.terminal-smoke',
+      '**/.skill-smoke'
     ]
   },
   tseslint.configs.recommended,
