@@ -42,12 +42,7 @@ import type {
   TerminalOpenedEvent
 } from './terminal/types'
 import type { ImportedTheme, ThemeImportResult } from './theme/types'
-import type {
-  DirtyCloseChoice,
-  DirtyCloseRequest,
-  EditorTabsSnapshot,
-  RecentProject
-} from './workspace/types'
+import type { EditorTabsSnapshot, RecentProject } from './workspace/types'
 
 /** 经 preload contextBridge 暴露给渲染进程的能力（白名单方法） */
 export interface ScoderAPI {
@@ -85,10 +80,8 @@ export interface ScoderAPI {
   createEntry: (dirPath: string, name: string, isDirectory: boolean) => Promise<FileEntry>
   /** 重命名/拖拽移动文件或目录到目标绝对路径；目标已存在时报错 */
   moveEntry: (sourcePath: string, targetPath: string) => Promise<void>
-  /** 拖拽移动前弹出系统确认框：用户确认移动返回 true，取消返回 false */
-  confirmMoveEntry: (sourcePath: string, targetPath: string) => Promise<boolean>
-  /** 删除文件或目录（目录递归删除）；弹出确认框，用户取消时返回 false */
-  deleteEntry: (targetPath: string) => Promise<boolean>
+  /** 删除文件或目录（目录递归删除）；确认由渲染进程的应用内对话框完成 */
+  deleteEntry: (targetPath: string) => Promise<void>
   /** 在系统文件资源管理器中打开所在目录并选中该条目；路径不存在时报错 */
   revealEntry: (targetPath: string) => Promise<void>
   /** 以 rootPath 为根递归搜索名称包含关键词的条目（跳过噪音目录），最多返回 limit 条 */
@@ -189,10 +182,10 @@ export interface ScoderAPI {
   createModelConfig: (input: ModelConfigInput) => Promise<ModelConfig>
   /** 更新指定模型配置，返回更新后的完整记录 */
   updateModelConfig: (id: number, input: ModelConfigInput) => Promise<ModelConfig>
-  /** 删除模型配置（主进程弹出确认框）；用户取消时返回 false */
-  deleteModelConfig: (id: number) => Promise<boolean>
-  /** 删除全部模型配置（主进程弹出确认框）；用户取消时返回 false */
-  deleteAllModelConfigs: () => Promise<boolean>
+  /** 删除模型配置；确认由渲染进程的应用内对话框完成 */
+  deleteModelConfig: (id: number) => Promise<void>
+  /** 删除全部模型配置；确认由渲染进程的应用内对话框完成；返回删除的条数 */
+  deleteAllModelConfigs: () => Promise<number>
   /**
    * 拉取远程模型列表并归一化为待导入的模型配置：
    * id → 模型名称，name → 模型显示名称，owned_by → 供应商，Bearer 之后的内容 → API Key。
@@ -218,7 +211,7 @@ export interface ScoderAPI {
   createMcpServer: (input: McpServerInput) => Promise<McpServerConfig>
   /** 更新 MCP 服务端配置；连接会按新配置重建 */
   updateMcpServer: (id: number, input: McpServerInput) => Promise<McpServerConfig>
-  /** 删除 MCP 服务端配置（主进程弹确认框）；用户取消时返回 false */
+  /** 删除 MCP 服务端配置；确认由渲染进程的应用内对话框完成；记录不存在时返回 false */
   deleteMcpServer: (id: number) => Promise<boolean>
   /** 启用/停用一条 MCP 服务端配置；停用即断开并注销其工具 */
   setMcpServerEnabled: (id: number, enabled: boolean) => Promise<McpServerConfig>
@@ -250,7 +243,7 @@ export interface ScoderAPI {
   listImportedThemes: () => Promise<ImportedTheme[]>
   /** 弹出文件选择框导入主题（.json/.jsonc/.vsix），转换并落库；用户取消时 canceled 为 true */
   importThemes: () => Promise<ThemeImportResult>
-  /** 删除一套导入主题（主进程弹确认框）；用户取消或记录不存在时返回 false */
+  /** 删除一套导入主题；确认由渲染进程的应用内对话框完成；记录不存在时返回 false */
   deleteImportedTheme: (id: string) => Promise<boolean>
   /** 最近项目列表（MRU，最多 5 个），供「文件」菜单展示 */
   listRecentProjects: () => Promise<RecentProject[]>
@@ -264,10 +257,6 @@ export interface ScoderAPI {
   saveOpenTabs: (path: string, snapshot: EditorTabsSnapshot) => Promise<void>
   /** 读取某项目上次未手动关闭的编辑器页签快照（无记录时返回 null） */
   getOpenTabs: (path: string) => Promise<EditorTabsSnapshot | null>
-  /** 关闭有未保存修改的页签前弹系统确认框：返回保存 / 不保存 / 取消 */
-  confirmDirtyClose: (request: DirtyCloseRequest) => Promise<DirtyCloseChoice>
-  /** 关闭流程失败（保存失败 / 弹不出确认框）时弹系统提示框 */
-  showCloseFailure: (message: string) => Promise<void>
   /** AI 助手通道：会话、流式事件与中止 */
   ai: AiAPI
   /** 浏览器页签（AI 工具与标题栏「打开浏览器」共用）：状态推送、原生页面布局与控制 */

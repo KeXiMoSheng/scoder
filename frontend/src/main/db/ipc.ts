@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell, type MessageBoxOptions } from 'electron'
+import { ipcMain, shell } from 'electron'
 import { existsSync, promises as fs } from 'fs'
 import { isAbsolute, win32 } from 'path'
 import { AI_RUNTIME_CHANNELS, type AiRuntimeSettings } from '../../shared/ai/settings'
@@ -13,12 +13,7 @@ import {
   type TerminalSettings
 } from '../../shared/terminal/settings'
 import { WORKSPACE_CHANNELS } from '../../shared/workspace/events'
-import type {
-  DirtyCloseChoice,
-  DirtyCloseRequest,
-  EditorTabsSnapshot,
-  RecentProject
-} from '../../shared/workspace/types'
+import type { EditorTabsSnapshot, RecentProject } from '../../shared/workspace/types'
 import { detectGitPath, nudgeGitStatusMonitors, probeGitVersion } from '../git'
 import { detectPowerShell7Path, probePowerShellVersion } from '../powershell'
 import { notifyLoadedTreeDirs } from '../files/watch'
@@ -39,7 +34,6 @@ import {
   createModelConfig,
   deleteAllModelConfigs,
   deleteModelConfig,
-  findModelConfigById,
   listModelConfigs,
   updateModelConfig
 } from './model-configs'
@@ -47,8 +41,9 @@ import { getSelectedModelConfigId, saveSelectedModelConfigId } from './model-sel
 
 /**
  * 向渲染进程提供模型配置与应用设置的读写（白名单 IPC）。
- * 这一层只做三件事：接收参数、处理需要窗口的交互（确认框）、转发给仓储；
+ * 这一层只做两件事：接收参数、转发给仓储；
  * 数据规则与 SQL 都在各自的仓储文件里，便于脱离 Electron 单测。
+ * 删除前的确认属于界面交互，由渲染进程的应用内对话框完成。
  */
 export function registerDatabaseHandlers(): void {
   ipcMain.handle(MODEL_CONFIG_CHANNELS.list, (): ModelConfig[] => listModelConfigs())
@@ -62,15 +57,12 @@ export function registerDatabaseHandlers(): void {
     (_event, id: number, input: ModelConfigInput): ModelConfig => updateModelConfig(id, input)
   )
 
-  ipcMain.handle(MODEL_CONFIG_CHANNELS.delete, async (event, id: number): Promise<boolean> => {
-    const window = BrowserWindow.fromWebContents(event.sender)
-    return confirmAndDelete(window, id)
+  // 删除前的确认在渲染进程用应用内对话框完成，这里只做数据删除
+  ipcMain.handle(MODEL_CONFIG_CHANNELS.delete, (_event, id: number): void => {
+    deleteModelConfig(id)
   })
 
-  ipcMain.handle(MODEL_CONFIG_CHANNELS.deleteAll, async (event): Promise<boolean> => {
-    const window = BrowserWindow.fromWebContents(event.sender)
-    return confirmAndDeleteAll(window)
-  })
+  ipcMain.handle(MODEL_CONFIG_CHANNELS.deleteAll, (): number => deleteAllModelConfigs())
 
   // 对话框选中的模型：全局偏好，与最近项目一样落在 app_settings
   ipcMain.handle(MODEL_CONFIG_CHANNELS.getSelected, (): number | null => getSelectedModelConfigId())
@@ -212,116 +204,4 @@ function registerWorkspaceHandlers(): void {
       return null
     }
   })
-
-  // 关闭有未保存修改的页签：系统确认框，用户选保存/不保存/取消后才由渲染进程真正关闭
-  ipcMain.handle(
-    WORKSPACE_CHANNELS.confirmDirtyClose,
-    async (event, request: DirtyCloseRequest): Promise<DirtyCloseChoice> => {
-      const files = (Array.isArray(request?.files) ? request.files : []).filter(
-        (file) => typeof file === 'string' && file !== ''
-      )
-      const options: MessageBoxOptions = {
-        type: 'warning',
-        // noLink：Windows 下保持普通按钮（默认会挑出「取消」等常见按钮改成命令链接样式）
-        noLink: true,
-        buttons: ['不保存', '取消', '保存'],
-        // 默认按钮与 Esc 都落在「取消」：误按回车/关窗都不会丢改动
-        defaultId: 1,
-        cancelId: 1,
-        title: '未保存的修改',
-        message:
-          files.length === 1
-            ? '以下文件有未保存的修改，关闭前是否保存？'
-            : `以下 ${files.length} 个文件有未保存的修改，关闭前是否保存？`,
-        detail: describeDirtyFiles(files)
-      }
-      const window = BrowserWindow.fromWebContents(event.sender)
-      const result = window
-        ? await dialog.showMessageBox(window, options)
-        : await dialog.showMessageBox(options)
-      if (result.response === 0) {
-        return 'discard'
-      }
-      return result.response === 2 ? 'save' : 'cancel'
-    }
-  )
-
-  // 关闭流程失败（保存失败 / 弹不出确认框）：系统提示框告知，渲染进程不自绘弹窗
-  ipcMain.handle(
-    WORKSPACE_CHANNELS.showCloseFailure,
-    async (event, message: string): Promise<void> => {
-      const options: MessageBoxOptions = {
-        type: 'error',
-        buttons: ['知道了'],
-        defaultId: 0,
-        cancelId: 0,
-        title: '关闭文件失败',
-        message: typeof message === 'string' && message !== '' ? message : '关闭文件失败'
-      }
-      const window = BrowserWindow.fromWebContents(event.sender)
-      if (window) {
-        await dialog.showMessageBox(window, options)
-        return
-      }
-      await dialog.showMessageBox(options)
-    }
-  )
-}
-
-/** 确认框的详情：逐条列出有未保存修改的文件，过多时只展示前几条 */
-function describeDirtyFiles(files: string[]): string {
-  const LIMIT = 10
-  const lines = files.slice(0, LIMIT)
-  if (files.length > LIMIT) {
-    lines.push(`…等 ${files.length} 个文件`)
-  }
-  return lines.join('\n')
-}
-
-/** 删除前弹系统对话框确认，用户取消时返回 false */
-async function confirmAndDelete(window: BrowserWindow | null, id: number): Promise<boolean> {
-  // 先读一次：记录不存在时直接抛错，避免弹出无意义的确认框
-  const config = findModelConfigById(id)
-  const options: MessageBoxOptions = {
-    type: 'warning',
-    buttons: ['取消', '删除'],
-    defaultId: 0,
-    cancelId: 0,
-    title: '删除确认',
-    message: `确定要删除模型「${config.displayName}」吗？`,
-    detail: '删除后无法恢复，与之相关的本地数据不会一并删除。'
-  }
-  const result = window
-    ? await dialog.showMessageBox(window, options)
-    : await dialog.showMessageBox(options)
-  if (result.response !== 1) {
-    return false
-  }
-  deleteModelConfig(id)
-  return true
-}
-
-/** 删除全部前弹系统对话框确认（带上总条数），用户取消时返回 false */
-async function confirmAndDeleteAll(window: BrowserWindow | null): Promise<boolean> {
-  const total = listModelConfigs().length
-  if (total === 0) {
-    return true
-  }
-  const options: MessageBoxOptions = {
-    type: 'warning',
-    buttons: ['取消', '全部删除'],
-    defaultId: 0,
-    cancelId: 0,
-    title: '删除确认',
-    message: `确定要删除全部 ${total} 个模型配置吗？`,
-    detail: '删除后无法恢复，与之相关的本地数据不会一并删除。'
-  }
-  const result = window
-    ? await dialog.showMessageBox(window, options)
-    : await dialog.showMessageBox(options)
-  if (result.response !== 1) {
-    return false
-  }
-  deleteAllModelConfigs()
-  return true
 }

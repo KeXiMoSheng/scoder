@@ -6,12 +6,11 @@ import {
   ipcMain,
   Menu,
   webContents,
-  type MessageBoxOptions,
   type OpenDialogOptions
 } from 'electron'
 import { promises as fs } from 'fs'
 import type { FileHandle } from 'fs/promises'
-import { basename, isAbsolute, join, relative, sep } from 'path'
+import { isAbsolute, join, relative, sep } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { closeDatabase, getFileSettings, initDatabase, registerDatabaseHandlers } from './db'
@@ -233,33 +232,6 @@ function registerFileSystemHandlers(): void {
     }
   )
 
-  // 拖拽移动前先弹系统确认框；用户取消时返回 false，树上的拖拽结果随之回退
-  ipcMain.handle(
-    FILES_CHANNELS.confirmMoveEntry,
-    async (event, sourcePath: string, targetPath: string): Promise<boolean> => {
-      if (typeof sourcePath !== 'string' || typeof targetPath !== 'string') {
-        throw new Error('路径无效')
-      }
-      const isDirectory = (await fs.lstat(sourcePath)).isDirectory()
-      const options: MessageBoxOptions = {
-        type: 'warning',
-        buttons: ['取消', '移动'],
-        defaultId: 0,
-        cancelId: 0,
-        title: '移动确认',
-        message: `确定要移动${isDirectory ? '目录' : '文件'}「${basename(sourcePath)}」吗？`,
-        detail: isDirectory
-          ? `该目录及其全部内容将移动到：\n${targetPath}`
-          : `目标位置：\n${targetPath}`
-      }
-      const window = BrowserWindow.fromWebContents(event.sender)
-      const result = window
-        ? await dialog.showMessageBox(window, options)
-        : await dialog.showMessageBox(options)
-      return result.response === 1
-    }
-  )
-
   // 重命名与拖拽移动共用：把 sourcePath 移动到 targetPath（含改名）
   ipcMain.handle(
     FILES_CHANNELS.moveEntry,
@@ -286,36 +258,13 @@ function registerFileSystemHandlers(): void {
     }
   )
 
-  // 删除文件或目录（目录递归删除）；先经系统对话框确认，用户取消时返回 false
-  ipcMain.handle(
-    FILES_CHANNELS.deleteEntry,
-    async (event, targetPath: string): Promise<boolean> => {
-      if (typeof targetPath !== 'string' || !targetPath) {
-        throw new Error('路径无效')
-      }
-      const isDirectory = (await fs.lstat(targetPath)).isDirectory()
-      const options: MessageBoxOptions = {
-        type: 'warning',
-        buttons: ['取消', '删除'],
-        defaultId: 0,
-        cancelId: 0,
-        title: '删除确认',
-        message: `确定要删除${isDirectory ? '目录' : '文件'}「${basename(targetPath)}」吗？`,
-        detail: isDirectory
-          ? '该目录及其全部内容将被永久删除，且无法恢复。'
-          : '该文件将被永久删除，且无法恢复。'
-      }
-      const window = BrowserWindow.fromWebContents(event.sender)
-      const result = window
-        ? await dialog.showMessageBox(window, options)
-        : await dialog.showMessageBox(options)
-      if (result.response !== 1) {
-        return false
-      }
-      await fs.rm(targetPath, { recursive: true })
-      return true
+  // 删除文件或目录（目录递归删除）；确认在渲染进程用应用内对话框完成，这里只删磁盘
+  ipcMain.handle(FILES_CHANNELS.deleteEntry, async (_event, targetPath: string): Promise<void> => {
+    if (typeof targetPath !== 'string' || !targetPath) {
+      throw new Error('路径无效')
     }
-  )
+    await fs.rm(targetPath, { recursive: true })
+  })
 
   // 在系统文件资源管理器中打开所在目录并选中条目；路径已不存在时 showItemInFolder 会静默失败，先校验再报错供渲染进程提示
   ipcMain.handle(FILES_CHANNELS.revealEntry, async (_event, targetPath: string): Promise<void> => {

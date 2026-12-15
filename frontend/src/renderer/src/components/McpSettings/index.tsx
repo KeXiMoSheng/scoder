@@ -7,6 +7,7 @@ import type {
   McpServerView
 } from '@shared/mcp/types'
 import { extractErrorMessage } from '../../lib/errorMessage'
+import { useConfirm } from '../ConfirmDialog/context'
 import McpServerCard from '../McpServerCard'
 import McpServerForm from '../McpServerForm'
 import type { McpServerCardBusy } from '../McpServerCard/types'
@@ -40,6 +41,7 @@ export default function McpSettings(): React.JSX.Element {
   const [busy, setBusy] = useState<Record<number, McpServerCardBusy>>({})
   /** 最近一次「测试连接」的结果，按 id 记录 */
   const [probes, setProbes] = useState<Record<number, McpProbeResult>>({})
+  const confirm = useConfirm()
 
   // 首屏加载：在异步回调里更新状态，避免 effect 内同步触发级联渲染
   useEffect(() => {
@@ -128,6 +130,18 @@ export default function McpSettings(): React.JSX.Element {
 
   const handleDelete = useCallback(
     async (server: McpServerConfig): Promise<void> => {
+      const choice = await confirm({
+        title: '删除 MCP 服务端',
+        message: `确定要删除 MCP 服务端「${server.name}」吗？`,
+        detail: '删除后会立即断开连接并注销它提供的工具；本机配置文件不可恢复。',
+        actions: [
+          { label: '取消', value: 'cancel' },
+          { label: '删除', value: 'delete', primary: true }
+        ]
+      })
+      if (choice !== 'delete') {
+        return
+      }
       setBusyOf(server.id, { deleting: true })
       try {
         if (await window.api.deleteMcpServer(server.id)) {
@@ -144,7 +158,7 @@ export default function McpSettings(): React.JSX.Element {
         setBusyOf(server.id, { deleting: false })
       }
     },
-    [setBusyOf]
+    [confirm, setBusyOf]
   )
 
   const handleProbe = useCallback(

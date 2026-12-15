@@ -21,11 +21,11 @@ function formatFullTime(timestamp: number): string {
 
 /** 批量导出主按钮：与对话框主按钮同一套强调色，保持主题一致 */
 const BATCH_EXPORT_CLASS =
-  'cursor-pointer rounded-[3px] border border-accent-hover bg-accent-hover px-2 py-0.5 font-[inherit] text-[11px] text-[#fff] transition-opacity hover:opacity-90'
+  'cursor-pointer rounded-[3px] border border-accent-hover bg-accent-hover px-2 py-0.5 font-[inherit] text-[11px] text-accent-fg transition-opacity hover:opacity-90'
 
 /** 批量删除按钮：不可恢复的操作用危险色描边，悬停才填满，和导出的强调色按钮区分开 */
 const BATCH_DELETE_CLASS =
-  'cursor-pointer rounded-[3px] border border-danger px-2 py-0.5 font-[inherit] text-[11px] text-danger transition-colors hover:bg-danger hover:text-[#fff] disabled:cursor-not-allowed disabled:opacity-50'
+  'cursor-pointer rounded-[3px] border border-danger px-2 py-0.5 font-[inherit] text-[11px] text-danger transition-colors hover:bg-danger hover:text-accent-fg disabled:cursor-not-allowed disabled:opacity-50'
 
 /** 多选框：自绘方块，跟随主题强调色，不依赖原生 checkbox 的默认外观 */
 function SelectionBox({
@@ -50,7 +50,7 @@ function SelectionBox({
       className={cn(
         'flex size-3.5 shrink-0 cursor-pointer items-center justify-center rounded-[2px] border p-0 transition-colors',
         active
-          ? 'border-accent-hover bg-accent-hover text-[#fff]'
+          ? 'border-accent-hover bg-accent-hover text-accent-fg'
           : 'border-line bg-transparent text-transparent hover:border-dim'
       )}
       onClick={(event) => {
@@ -93,7 +93,7 @@ export default function AiSessionHistory({
   const [query, setQuery] = useState('')
   // 多选状态：只存 id，已从磁盘删除的会话在统计时自然被过滤掉
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
-  // 批量删除进行中（等主进程确认框）：期间禁用按钮，避免重复提交
+  // 批量删除进行中（含应用内确认框）：期间禁用按钮，避免重复提交
   const [deleting, setDeleting] = useState(false)
 
   // 与模型检索共用 lib/keywordSearch：trim + 小写后整串连续包含
@@ -147,7 +147,7 @@ export default function AiSessionHistory({
   }, [checkedIds, onExportMany])
 
   /**
-   * 批量删除选中的会话：确认框由主进程弹出（磁盘文件不可恢复）。
+   * 批量删除选中的会话：确认框由界面层弹出（磁盘文件不可恢复）。
    * 删掉至少一个就清空勾选；取消或全部失败时保留勾选，方便原样重试。
    */
   const handleDeleteSelected = useCallback((): void => {

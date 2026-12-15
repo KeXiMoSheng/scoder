@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Plus, Search, Trash2, X } from 'lucide-react'
 import { extractErrorMessage } from '../../lib/errorMessage'
 import { matchesKeyword, normalizeKeyword } from '../../lib/keywordSearch'
+import { useConfirm } from '../ConfirmDialog/context'
 import ModelConfigCard from '../ModelConfigCard'
 import ModelConfigForm from '../ModelConfigForm'
 import { Button } from '../ui/button'
@@ -87,6 +88,7 @@ export default function ModelSettings({ onOpenImport }: ModelSettingsProps): Rea
   const [pageSize, setPageSize] = useState<number>(readStoredPageSize)
   // 翻页后把列表顶部滚进视野，避免页码在底部、新一页却在上方看不见
   const listRef = useRef<HTMLDivElement>(null)
+  const confirm = useConfirm()
 
   // 检索口径来自 lib/keywordSearch：与历史会话、模型选择器共用同一份实现
   const keyword = normalizeKeyword(query)
@@ -184,41 +186,62 @@ export default function ModelSettings({ onOpenImport }: ModelSettingsProps): Rea
 
   const handleDelete = useCallback(
     async (config: ModelConfig): Promise<void> => {
+      const choice = await confirm({
+        title: '删除模型',
+        message: `确定要删除模型「${config.displayName}」吗？`,
+        detail: '删除后无法恢复，与之相关的本地数据不会一并删除。',
+        actions: [
+          { label: '取消', value: 'cancel' },
+          { label: '删除', value: 'delete', primary: true }
+        ]
+      })
+      if (choice !== 'delete') {
+        return
+      }
       setError(null)
       try {
-        const deleted = await window.api.deleteModelConfig(config.id)
-        if (deleted) {
-          // 删掉的如果是当前页最后一条，页码要收敛到新的最后一页
-          const remainingVisible = visibleConfigs.filter((item) => item.id !== config.id)
-          setConfigs((prev) => prev.filter((item) => item.id !== config.id))
-          const nextPageCount = Math.max(1, Math.ceil(remainingVisible.length / pageSize))
-          setPage((prev) => Math.min(prev, nextPageCount))
-        }
+        await window.api.deleteModelConfig(config.id)
+        // 删掉的如果是当前页最后一条，页码要收敛到新的最后一页
+        const remainingVisible = visibleConfigs.filter((item) => item.id !== config.id)
+        setConfigs((prev) => prev.filter((item) => item.id !== config.id))
+        const nextPageCount = Math.max(1, Math.ceil(remainingVisible.length / pageSize))
+        setPage((prev) => Math.min(prev, nextPageCount))
       } catch (reason) {
         setError(extractErrorMessage(reason))
       }
     },
-    [pageSize, visibleConfigs]
+    [confirm, pageSize, visibleConfigs]
   )
 
-  /** 一键删除全部模型：确认框由主进程弹出，取消时保留当前列表 */
+  /** 一键删除全部模型：先经应用内对话框确认，取消时保留当前列表 */
   const handleDeleteAll = useCallback(async (): Promise<void> => {
     if (deletingAll) {
+      return
+    }
+    const choice = await confirm({
+      title: '删除模型',
+      message: `确定要删除全部 ${configs.length} 个模型配置吗？`,
+      detail: '删除后无法恢复，与之相关的本地数据不会一并删除。',
+      actions: [
+        { label: '取消', value: 'cancel' },
+        { label: '全部删除', value: 'delete-all', primary: true }
+      ]
+    })
+    if (choice !== 'delete-all') {
       return
     }
     setError(null)
     setDeletingAll(true)
     try {
-      if (await window.api.deleteAllModelConfigs()) {
-        setConfigs([])
-        setPage(1)
-      }
+      await window.api.deleteAllModelConfigs()
+      setConfigs([])
+      setPage(1)
     } catch (reason) {
       setError(extractErrorMessage(reason))
     } finally {
       setDeletingAll(false)
     }
-  }, [deletingAll])
+  }, [configs.length, confirm, deletingAll])
 
   if (editor) {
     return (

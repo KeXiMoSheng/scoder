@@ -7,7 +7,7 @@ export const MCP_CHANNELS = {
   list: 'mcp:list',
   create: 'mcp:create',
   update: 'mcp:update',
-  /** 删除配置（主进程弹确认框） */
+  /** 删除配置（确认在渲染进程的应用内对话框完成） */
   delete: 'mcp:delete',
   /** 启用/停用一条配置，触发连接挂载或卸载 */
   setEnabled: 'mcp:setEnabled',

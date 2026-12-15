@@ -77,7 +77,7 @@ export default function PromptDialog({
           </button>
           <button
             type="button"
-            className="cursor-pointer rounded-[3px] border border-accent-hover bg-accent-hover px-3 py-1 font-[inherit] text-[12px] text-[#fff] transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-50"
+            className="cursor-pointer rounded-[3px] border border-accent-hover bg-accent-hover px-3 py-1 font-[inherit] text-[12px] text-accent-fg transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-50"
             disabled={!value.trim()}
             onClick={submit}
           >

@@ -21,7 +21,7 @@ export const AI_CHANNELS = {
   listSessions: 'ai:sessions:list',
   /** 渲染进程 → 主进程：删除一个会话日志（invoke） */
   deleteSession: 'ai:sessions:delete',
-  /** 渲染进程 → 主进程：批量删除多个会话日志（invoke，只弹一次确认框） */
+  /** 渲染进程 → 主进程：批量删除多个会话日志（invoke；确认由渲染进程先做一次） */
   deleteSessions: 'ai:sessions:delete-many',
   /** 渲染进程 → 主进程：保存会话标题（invoke） */
   updateSessionTitle: 'ai:sessions:title',

@@ -6,9 +6,9 @@ import type { MessageDialogProps } from './types'
 const SECONDARY_CLASS =
   'cursor-pointer rounded-[3px] border border-line bg-transparent px-3 py-1 font-[inherit] text-[12px] text-fg transition-colors hover:bg-hover'
 
-/** 主按钮：跟随主题强调色 */
+/** 主按钮：底色与文字都取主题的强调色 / 强调色前景，主题换色时按钮同步换色 */
 const PRIMARY_CLASS =
-  'cursor-pointer rounded-[3px] border border-accent-hover bg-accent-hover px-3 py-1 font-[inherit] text-[12px] text-[#fff] transition-opacity hover:opacity-90'
+  'cursor-pointer rounded-[3px] border border-accent-hover bg-accent-hover px-3 py-1 font-[inherit] text-[12px] text-accent-fg transition-opacity hover:opacity-90'
 
 /**
  * 轻量消息对话框：标题 + 正文 + 可选详情（如导出路径），按钮由调用方给出。
@@ -60,7 +60,9 @@ export default function MessageDialog({
         >
           {message}
         </p>
-        {detail ? <p className="m-0 mt-2 text-[11px] break-all text-dim">{detail}</p> : null}
+        {detail ? (
+          <p className="m-0 mt-2 text-[11px] break-all whitespace-pre-wrap text-dim">{detail}</p>
+        ) : null}
         <div className="mt-3 flex justify-end gap-2">
           {actions.map((action) => (
             <button

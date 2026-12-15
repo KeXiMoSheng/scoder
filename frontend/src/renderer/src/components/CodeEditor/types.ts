@@ -20,7 +20,7 @@ export interface CodeEditorHandle {
   saveDirtyUnder: (path: string) => Promise<void>
   /** 丢弃指定路径及其子路径的模型缓存（条目被重命名/移动后调用，避免旧路径残留） */
   dropCachedUnder: (path: string) => void
-  /** 以指定编码重新读取当前文件（手动切换编码）；有未保存修改时先弹确认框 */
+  /** 以指定编码重新读取当前文件（手动切换编码）；有未保存修改时先弹应用内确认框 */
   reopenWithEncoding: (encoding: TextEncodingId) => void
 }
 

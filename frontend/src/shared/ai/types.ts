@@ -625,12 +625,15 @@ export interface AiSessionDeleteSkip {
 
 /**
  * 批量删除会话日志的结果：
- * - deleted：用户确认后真正删掉的会话 id；skipped 为没能删除的会话及原因；
- * - canceled：用户在确认框里取消，磁盘与界面都不变。
- * 确认框由主进程弹出，与单条删除保持一致。
+ * deleted 为真正删掉的会话 id，skipped 为没能删除的会话及原因。
+ * 删除前的确认由渲染进程的应用内对话框完成，与单条删除保持一致。
  */
-export type AiSessionsDeleteResult =
-  { status: 'deleted'; deleted: string[]; skipped: AiSessionDeleteSkip[] } | { status: 'canceled' }
+export interface AiSessionsDeleteResult {
+  /** 真正删掉的会话 id */
+  deleted: string[]
+  /** 没有删除的会话及原因（例如本轮对话仍在执行） */
+  skipped: AiSessionDeleteSkip[]
+}
 
 /** 经 preload 暴露给渲染进程的 AI 能力（白名单方法） */
 export interface AiAPI {
@@ -696,10 +699,10 @@ export interface AiAPI {
   saveReview: (cwd: string, sessionId: string, review: AiFileReview) => Promise<void>
   /** 列出某个项目下的全部会话（按最后活动时间倒序） */
   listSessions: (cwd: string) => Promise<AiSessionSummary[]>
-  /** 删除一个会话日志；返回 false 表示用户取消了确认 */
-  deleteSession: (cwd: string, id: string) => Promise<boolean>
+  /** 删除一个会话日志；确认由渲染进程的应用内对话框完成 */
+  deleteSession: (cwd: string, id: string) => Promise<void>
   /**
-   * 批量删除会话日志：只弹一次确认框，逐个删除选中会话的日志与改动快照。
+   * 批量删除会话日志：逐个删除选中会话的日志与改动快照。
    * 正在执行的一轮对话所在的会话会被跳过，并在结果里说明原因。
    */
   deleteSessions: (cwd: string, ids: string[]) => Promise<AiSessionsDeleteResult>

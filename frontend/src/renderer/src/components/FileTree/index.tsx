@@ -16,6 +16,7 @@ import {
   relativePath,
   relativePathNative
 } from '../../lib/filePath'
+import { useConfirm } from '../ConfirmDialog/context'
 import ContextMenu from '../ContextMenu'
 import type { ContextMenuEntry } from '../ContextMenu/types'
 import FileRow from '../FileRow'
@@ -330,6 +331,7 @@ export default function FileTree({
   // 根目录已被外部删除/重命名：树失效，展示提示并允许重试或重新打开文件夹
   const [rootMissing, setRootMissing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const confirm = useConfirm()
   // 手动刷新进行中（防止重复触发）
   const [refreshing, setRefreshing] = useState(false)
   // 已发起过加载的目录集合（失败时移除，允许重试）
@@ -707,7 +709,7 @@ export default function FileTree({
     [pendingCreate, refreshDirectory, loadChildren, onSelectFile]
   )
 
-  /** 拖拽移动：先经系统确认框确认，确认后才落盘；react-arborist 已拦截拖入自身子树，搜索模式下拖拽被禁用 */
+  /** 拖拽移动：先经应用内确认框确认，确认后才落盘；react-arborist 已拦截拖入自身子树，搜索模式下拖拽被禁用 */
   const handleMove = useCallback(
     async ({ dragIds, parentId }: MoveArgs<FileNode>): Promise<void> => {
       const targetDir = parentId ?? rootPath
@@ -720,9 +722,21 @@ export default function FileTree({
           continue // 位置未变（如同层排序：本实现按名称排序，不支持手动排序）
         }
         try {
-          // 系统确认框由主进程弹出：取消时不落盘，树数据未变，界面自然回到原位
-          const confirmed = await window.api.confirmMoveEntry(dragId, targetPath)
-          if (!confirmed) {
+          const isDirectory = treeRef.current?.get(dragId)?.data.isDirectory ?? false
+          const kind = isDirectory ? '目录' : '文件'
+          const choice = await confirm({
+            title: '移动确认',
+            message: `确定要移动${kind}「${basename(dragId)}」吗？`,
+            detail: isDirectory
+              ? `该目录及其全部内容将移动到：\n${targetPath}`
+              : `目标位置：\n${targetPath}`,
+            actions: [
+              { label: '取消', value: 'cancel' },
+              { label: '移动', value: 'move', primary: true }
+            ]
+          })
+          // 取消时不落盘，树数据未变，界面自然回到原位
+          if (choice !== 'move') {
             return
           }
           await onBeforeEntryMove(dragId)
@@ -743,7 +757,15 @@ export default function FileTree({
         }
       }
     },
-    [rootPath, onBeforeEntryMove, onEntryMoved, refreshDirectory, selectedEntry, selectEntry]
+    [
+      confirm,
+      rootPath,
+      onBeforeEntryMove,
+      onEntryMoved,
+      refreshDirectory,
+      selectedEntry,
+      selectEntry
+    ]
   )
 
   /** 重命名：失败信息就地提示，本处理器不抛错（tree.submit 会等待其完成并退出编辑态） */
@@ -877,14 +899,27 @@ export default function FileTree({
     }
   }, [])
 
-  /** 菜单操作：删除（确认框在主进程；确认后刷新父目录并通知外部清理编辑状态） */
+  /** 菜单操作：删除（先应用内确认；确认后刷新父目录并通知外部清理编辑状态） */
   const handleMenuDelete = useCallback(
     async (targetPath: string): Promise<void> => {
+      const isDirectory = treeRef.current?.get(targetPath)?.data.isDirectory ?? false
+      const kind = isDirectory ? '目录' : '文件'
+      const choice = await confirm({
+        title: '删除确认',
+        message: `确定要删除${kind}「${basename(targetPath)}」吗？`,
+        detail: isDirectory
+          ? '该目录及其全部内容将被永久删除，且无法恢复。'
+          : '该文件将被永久删除，且无法恢复。',
+        actions: [
+          { label: '取消', value: 'cancel' },
+          { label: '删除', value: 'delete', primary: true }
+        ]
+      })
+      if (choice !== 'delete') {
+        return
+      }
       try {
-        const deleted = await window.api.deleteEntry(targetPath)
-        if (!deleted) {
-          return // 用户在确认框中取消
-        }
+        await window.api.deleteEntry(targetPath)
         // 清除被删目录的加载记录，避免重建同名目录后不再触发懒加载
         for (const dir of loadedDirsRef.current) {
           if (isAtOrUnder(dir, targetPath)) {
@@ -901,7 +936,7 @@ export default function FileTree({
         setNotice(`删除失败：${extractErrorMessage(reason)}`)
       }
     },
-    [refreshDirectory, onEntryDeleted, selectedEntry, selectEntry]
+    [confirm, refreshDirectory, onEntryDeleted, selectedEntry, selectEntry]
   )
 
   /** 菜单操作：在系统文件资源管理器中打开所在目录并选中条目（搜索模式与根目录也可用，纯只读不改动磁盘） */
@@ -1027,7 +1062,8 @@ export default function FileTree({
           id: 'reveal',
           label: '在文件资源管理器中显示',
           onSelect: () => void handleMenuReveal(targetPath)
-        },null,
+        },
+        null,
         {
           id: 'send-to-ai',
           label: '发送给 AI',
@@ -1070,7 +1106,7 @@ export default function FileTree({
           disabled: opDisabled,
           disabledReason: opDisabledReason,
           onSelect: () => void handleMenuDelete(targetPath)
-        },
+        }
       ]
     }
   }

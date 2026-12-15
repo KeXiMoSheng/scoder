@@ -7,6 +7,6 @@ export interface ModelConfigCardProps {
   config: ModelConfig
   /** 进入编辑表单 */
   onEdit: (config: ModelConfig) => void
-  /** 删除该配置（主进程会弹出确认框） */
+  /** 删除该配置（先弹应用内确认框） */
   onDelete: (config: ModelConfig) => void
 }

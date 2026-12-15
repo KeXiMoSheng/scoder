@@ -3,7 +3,7 @@ import { attachmentKey } from '@shared/ai/attachments'
 import type { AiAttachment } from '@shared/ai/types'
 import type { BrowserTabState } from '@shared/browser/types'
 import type { GitFileStatus } from '@shared/git/types'
-import type { DirtyCloseChoice, EditorTabsSnapshot, RecentProject } from '@shared/workspace/types'
+import type { EditorTabsSnapshot, RecentProject } from '@shared/workspace/types'
 import AiDiffView from './components/AiDiffView'
 import AiSidebar from './components/AiSidebar'
 import BrowserPanel from './components/BrowserPanel'
@@ -13,6 +13,7 @@ import type {
   EditorEncodingState,
   EditorRevealRequest
 } from './components/CodeEditor/types'
+import { useConfirm } from './components/ConfirmDialog/context'
 import EditorTabs from './components/EditorTabs'
 import FilePreview from './components/FilePreview'
 import FileTree from './components/FileTree'
@@ -77,6 +78,16 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max)
 }
 
+/** 未保存关闭确认框的详情：逐条列出文件，过多时只展示前几条 */
+function describeDirtyFiles(files: string[]): string {
+  const LIMIT = 10
+  const lines = files.slice(0, LIMIT)
+  if (files.length > LIMIT) {
+    lines.push(`…等 ${files.length} 个文件`)
+  }
+  return lines.join('\n')
+}
+
 function App(): React.JSX.Element {
   const [projectPath, setProjectPath] = useState<string | null>(null)
   // 手动打开项目的递增信号：重复打开同一路径时也让文件树重挂载并重新读取目录
@@ -124,6 +135,8 @@ function App(): React.JSX.Element {
   const [aiAttachments, setAiAttachments] = useState<AiAttachment[]>([])
   // 应用级主题（UI 配色 + 编辑器主题同步切换）
   const { themeId, setThemeId } = useTheme()
+  // 应用内确认框：关闭未保存文件、关闭失败提示等校验统一走它，不再用系统弹窗
+  const confirm = useConfirm()
   // 文件树把 Git 快照上报到这里，供编辑器页签共用；root 不匹配时视为空（切换项目后旧快照不生效）
   const [gitSnapshot, setGitSnapshot] = useState<{
     root: string
@@ -227,7 +240,7 @@ function App(): React.JSX.Element {
   }, [browserTabs])
 
   /**
-   * 关闭一组文件标签：其中存在未保存修改时先弹系统确认框（不保存 / 取消 / 保存），
+   * 关闭一组文件标签：其中存在未保存修改时先弹应用内确认框（不保存 / 取消 / 保存），
    * 用户做出选择后再执行真正的关闭。确认框是应用模态的，期间不会再产生新的编辑。
    */
   const requestClose = useCallback(
@@ -254,19 +267,23 @@ function App(): React.JSX.Element {
         return
       }
       void (async (): Promise<void> => {
-        let choice: DirtyCloseChoice
-        try {
-          choice = await window.api.confirmDirtyClose({
-            // 项目内文件展示相对路径，项目外的文件原样给出绝对路径
-            files: dirtyFiles.map((file) => relativePathNative(file.path, projectPath ?? file.path))
-          })
-        } catch (reason) {
-          void window.api.showCloseFailure(
-            `无法弹出关闭确认框，已取消本次关闭：${extractErrorMessage(reason)}`
-          )
-          return
-        }
-        if (choice === 'cancel') {
+        const choice = await confirm({
+          title: '未保存的修改',
+          message:
+            dirtyFiles.length === 1
+              ? '以下文件有未保存的修改，关闭前是否保存？'
+              : `以下 ${dirtyFiles.length} 个文件有未保存的修改，关闭前是否保存？`,
+          // 项目内文件展示相对路径，项目外的文件原样给出绝对路径
+          detail: describeDirtyFiles(
+            dirtyFiles.map((file) => relativePathNative(file.path, projectPath ?? file.path))
+          ),
+          actions: [
+            { label: '不保存', value: 'discard' },
+            { label: '取消', value: 'cancel' },
+            { label: '保存', value: 'save', primary: true }
+          ]
+        })
+        if (choice === null || choice === 'cancel') {
           return
         }
         if (choice === 'discard') {
@@ -298,13 +315,18 @@ function App(): React.JSX.Element {
             await editorRef.current?.saveDirtyUnder(file.path)
           }
         } catch (reason) {
-          void window.api.showCloseFailure(`保存失败，已取消关闭：${extractErrorMessage(reason)}`)
+          void confirm({
+            title: '关闭文件失败',
+            message: `保存失败，已取消关闭：${extractErrorMessage(reason)}`,
+            tone: 'error',
+            actions: [{ label: '知道了', value: 'ok', primary: true }]
+          })
           return
         }
         perform()
       })()
     },
-    [close, closeAllBrowserTabs, dirtyPaths, files, projectPath]
+    [close, closeAllBrowserTabs, confirm, dirtyPaths, files, projectPath]
   )
 
   /** 关闭全部页签：文件与 AI 浏览器一起收掉（有未保存修改时先确认） */

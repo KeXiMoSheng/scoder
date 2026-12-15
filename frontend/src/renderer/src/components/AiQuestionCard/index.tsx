@@ -20,7 +20,7 @@ interface QuestionDraft {
 
 /** 主按钮：与 MessageDialog 的确认按钮同一套主题样式 */
 const PRIMARY_CLASS =
-  'ml-auto shrink-0 cursor-pointer rounded-[3px] border border-accent-hover bg-accent-hover px-3 py-1 font-[inherit] text-[12px] text-[#fff] transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40'
+  'ml-auto shrink-0 cursor-pointer rounded-[3px] border border-accent-hover bg-accent-hover px-3 py-1 font-[inherit] text-[12px] text-accent-fg transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40'
 
 /** 「推荐」后缀：模型按约定写在选项标签末尾，展示时拆成徽标，回答值仍保留原文 */
 const RECOMMENDED_SUFFIX = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i

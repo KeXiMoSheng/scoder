@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
 import { MCP_CHANNELS } from '../../shared/mcp/events'
 import type {
   McpProbeResult,
@@ -6,19 +6,13 @@ import type {
   McpServerInput,
   McpServerView
 } from '../../shared/mcp/types'
-import {
-  createMcpServer,
-  deleteMcpServer,
-  findMcpServer,
-  setMcpServerEnabled,
-  updateMcpServer
-} from '../db'
+import { createMcpServer, deleteMcpServer, setMcpServerEnabled, updateMcpServer } from '../db'
 import { mcpManager } from './manager'
 
 /**
  * 注册 MCP 相关通道。
- * 这一层只做三件事：接收参数、处理需要窗口的交互（确认框）、把落库后的配置
- * 交给管理器重新对齐；校验在仓储层，连接与工具在管理器与连接层。
+ * 这一层只做两件事：接收参数、把落库后的配置交给管理器重新对齐；
+ * 校验在仓储层，连接与工具在管理器与连接层，确认框在渲染进程的应用内对话框。
  */
 export function registerMcpHandlers(): void {
   ipcMain.handle(MCP_CHANNELS.list, (): McpServerView[] => mcpManager.list())
@@ -41,27 +35,8 @@ export function registerMcpHandlers(): void {
     }
   )
 
-  ipcMain.handle(MCP_CHANNELS.delete, async (event, id: number): Promise<boolean> => {
-    const server = findMcpServer(id)
-    if (server === null) {
-      return false
-    }
-    const window = BrowserWindow.fromWebContents(event.sender)
-    const options = {
-      type: 'warning' as const,
-      buttons: ['取消', '删除'],
-      defaultId: 0,
-      cancelId: 0,
-      title: '删除 MCP 服务端',
-      message: `确定要删除 MCP 服务端「${server.name}」吗？`,
-      detail: '删除后会立即断开连接并注销它提供的工具；本机配置文件不可恢复。'
-    }
-    const result = window
-      ? await dialog.showMessageBox(window, options)
-      : await dialog.showMessageBox(options)
-    if (result.response !== 1) {
-      return false
-    }
+  // 删除前的确认在渲染进程用应用内对话框完成，这里只删配置并重建连接
+  ipcMain.handle(MCP_CHANNELS.delete, async (_event, id: number): Promise<boolean> => {
     const deleted = deleteMcpServer(id)
     await mcpManager.refresh()
     return deleted

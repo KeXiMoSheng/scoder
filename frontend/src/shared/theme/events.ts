@@ -4,6 +4,6 @@ export const THEME_CHANNELS = {
   listImported: 'theme:listImported',
   /** 弹出文件选择框并导入主题（.json / .jsonc / .vsix） */
   importThemes: 'theme:importThemes',
-  /** 删除一套已导入主题（主进程弹确认框） */
+  /** 删除一套已导入主题（确认在渲染进程的应用内对话框完成） */
   deleteImported: 'theme:deleteImported'
 } as const

@@ -3,6 +3,7 @@ import { History, Plus } from 'lucide-react'
 import AiChatPanel from '../AiChatPanel'
 import AiSessionHistory from '../AiSessionHistory'
 import AiSessionTabs from '../AiSessionTabs'
+import { useConfirm } from '../ConfirmDialog/context'
 import MessageDialog from '../MessageDialog'
 import PromptDialog from '../PromptDialog'
 import { Button } from '../ui/button'
@@ -62,6 +63,7 @@ export default function AiSidebar({
   const [deleteNotice, setDeleteNotice] = useState<DeleteNotice | null>(null)
   // 正在重命名的会话 id；null 表示未打开重命名对话框
   const [renamingId, setRenamingId] = useState<string | null>(null)
+  const confirm = useConfirm()
   const renamingSession = renamingId
     ? (list.find((session) => session.id === renamingId) ?? null)
     : null
@@ -98,6 +100,31 @@ export default function AiSidebar({
 
   const closeExportNotice = useCallback((): void => setExportNotice(null), [])
   const closeDeleteNotice = useCallback((): void => setDeleteNotice(null), [])
+
+  /**
+   * 删除单个历史会话：先经应用内对话框确认，再交给会话状态落盘。
+   * 标题取历史列表里的最新值，找不到时退回 id。
+   */
+  const handleDelete = useCallback(
+    (id: string): void => {
+      const title = history.find((session) => session.id === id)?.title ?? id
+      void (async (): Promise<void> => {
+        const choice = await confirm({
+          title: '删除会话',
+          message: `确定要删除会话「${title}」吗？`,
+          detail: '该会话的全部消息将被永久删除，且无法恢复。',
+          actions: [
+            { label: '取消', value: 'cancel' },
+            { label: '删除', value: 'delete', primary: true }
+          ]
+        })
+        if (choice === 'delete') {
+          remove(id)
+        }
+      })()
+    },
+    [confirm, history, remove]
+  )
 
   /**
    * 导出会话：目录选择由主进程弹出，结果用应用内对话框提示。
@@ -154,15 +181,33 @@ export default function AiSidebar({
   )
 
   /**
-   * 批量删除选中的历史会话：确认框由主进程弹出（与单条删除一致）。
+   * 批量删除选中的历史会话：先经应用内对话框确认（与单条删除一致）。
    * 有会话没删掉（正在执行或写入失败）时用应用内对话框说明原因；
    * 全部删除成功则不再打扰，历史列表里的行已经消失。
    */
   const handleDeleteMany = useCallback(
     async (ids: string[]): Promise<boolean> => {
+      const titles = ids.map((id) => history.find((session) => session.id === id)?.title ?? id)
+      const choice = await confirm({
+        title: '批量删除会话',
+        message: `确定要删除选中的 ${ids.length} 个会话吗？`,
+        detail:
+          `${titles
+            .slice(0, 5)
+            .map((title) => `「${title}」`)
+            .join('、')}${titles.length > 5 ? ' 等' : ''}\n` +
+          '这些会话的全部消息将被永久删除，且无法恢复。',
+        actions: [
+          { label: '取消', value: 'cancel' },
+          { label: '删除', value: 'delete', primary: true }
+        ]
+      })
+      if (choice !== 'delete') {
+        return false
+      }
       try {
         const result = await removeMany(ids)
-        if (result === null || result.status === 'canceled') {
+        if (result === null) {
           return false
         }
         if (result.skipped.length > 0) {
@@ -190,7 +235,7 @@ export default function AiSidebar({
         return false
       }
     },
-    [removeMany]
+    [confirm, history, removeMany]
   )
 
   /** 在系统文件管理器中定位导出文件；失败时就地改为错误提示 */
@@ -255,7 +300,7 @@ export default function AiSidebar({
             sessions={history}
             activeId={activeId}
             onSelect={handleSelectHistory}
-            onDelete={remove}
+            onDelete={handleDelete}
             onDeleteMany={handleDeleteMany}
             onExport={handleExport}
             onExportMany={handleExportMany}

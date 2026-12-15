@@ -54,11 +54,11 @@ export interface AiSessionsApi {
   rename: (id: string, title: string) => void
   /** 主进程润色完自动标题后同步到标签与历史 */
   applyServerTitle: (id: string, title: string) => void
-  /** 删除会话（磁盘日志一并删除；用户取消时无变化） */
+  /** 删除会话（磁盘日志一并删除；确认由界面层先完成） */
   remove: (id: string) => void
   /**
-   * 批量删除会话：主进程只弹一次确认框，磁盘日志一并删除。
-   * 没有可删目标时返回 null；用户取消时返回 canceled 且不做任何改动。
+   * 批量删除会话：确认由界面层先做一次，主进程逐个删除磁盘日志。
+   * 没有可删目标时返回 null；删除失败/被执行中的会话跳过并在结果里说明。
    */
   removeMany: (ids: string[]) => Promise<AiSessionsDeleteResult | null>
   /** 导出会话日志：主进程弹出目录选择框并复制 jsonl，结果交给调用方展示 */
@@ -361,7 +361,7 @@ export function useAiSessions(projectPath: string | null): AiSessionsApi {
   )
 
   /**
-   * 删除会话：主进程先弹确认框，用户取消时 deleted 为 false。
+   * 删除会话：确认由界面层（AiSidebar）先行完成，这里只负责落盘与本地状态。
    * 成功后同时从标签与历史里移除，并处理激活项回退。
    */
   const remove = useCallback(
@@ -371,10 +371,7 @@ export function useAiSessions(projectPath: string | null): AiSessionsApi {
       }
       void window.api.ai
         .deleteSession(projectPath, id)
-        .then((deleted) => {
-          if (!deleted) {
-            return
-          }
+        .then(() => {
           setState((previous) => {
             if (previous.projectPath !== projectPath) {
               return previous
@@ -391,8 +388,8 @@ export function useAiSessions(projectPath: string | null): AiSessionsApi {
   )
 
   /**
-   * 批量删除会话：主进程只弹一次确认框，结果里带回真正删掉的 id。
-   * 界面只移除主进程确认删除的那些，正在执行而跳过的会话仍留在列表里。
+   * 批量删除会话：确认由界面层完成，主进程只负责落盘并带回真正删掉的 id。
+   * 界面只移除主进程删除的那些，正在执行而跳过的会话仍留在列表里。
    */
   const removeMany = useCallback(
     async (ids: string[]): Promise<AiSessionsDeleteResult | null> => {
@@ -400,7 +397,7 @@ export function useAiSessions(projectPath: string | null): AiSessionsApi {
         return null
       }
       const result = await window.api.ai.deleteSessions(projectPath, ids)
-      if (result.status === 'canceled' || result.deleted.length === 0) {
+      if (result.deleted.length === 0) {
         return result
       }
       const deleted = new Set(result.deleted)

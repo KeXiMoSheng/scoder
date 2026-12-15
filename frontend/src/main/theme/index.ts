@@ -2,13 +2,7 @@
  * 导入主题的 IPC 通道：弹文件选择框、转换并落盘，设置页与启动引导只读结果。
  * 主题文件解析与转换在 import.ts，持久化在 store.ts，这里只负责窗口交互与错误聚合。
  */
-import {
-  BrowserWindow,
-  dialog,
-  ipcMain,
-  type MessageBoxOptions,
-  type OpenDialogOptions
-} from 'electron'
+import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron'
 import { basename } from 'path'
 import { THEME_CHANNELS } from '../../shared/theme/events'
 import type { ImportedTheme, ThemeImportError, ThemeImportResult } from '../../shared/theme/types'
@@ -60,30 +54,10 @@ export function registerThemeHandlers(): void {
     return { canceled: false, themes, errors }
   })
 
-  ipcMain.handle(THEME_CHANNELS.deleteImported, async (event, id: string): Promise<boolean> => {
+  // 删除前的确认在渲染进程用应用内对话框完成，这里只删本机文件
+  ipcMain.handle(THEME_CHANNELS.deleteImported, async (_event, id: string): Promise<boolean> => {
     if (typeof id !== 'string') {
       throw new Error('主题 id 无效')
-    }
-    // 先确认记录存在，避免对不存在的 id 弹确认框
-    const theme = (await listImportedThemes()).find((item) => item.id === id)
-    if (!theme) {
-      return false
-    }
-    const window = BrowserWindow.fromWebContents(event.sender)
-    const options: MessageBoxOptions = {
-      type: 'warning',
-      buttons: ['取消', '删除'],
-      defaultId: 0,
-      cancelId: 0,
-      title: '删除主题',
-      message: `确定要删除导入的主题「${theme.label}」吗？`,
-      detail: '只删除本机导入的这份主题，不影响原 VS Code 主题文件。'
-    }
-    const result = window
-      ? await dialog.showMessageBox(window, options)
-      : await dialog.showMessageBox(options)
-    if (result.response !== 1) {
-      return false
     }
     return deleteImportedTheme(id)
   })

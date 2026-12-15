@@ -10,6 +10,7 @@ import {
   relativePath,
   relativePathNative
 } from '../../lib/filePath'
+import { useConfirm } from '../ConfirmDialog/context'
 import FileRow from '../FileRow'
 import { Button } from '../ui/button'
 
@@ -82,6 +83,7 @@ export default function SearchPalette({
   const [truncated, setTruncated] = useState(false)
   const [selected, setSelected] = useState(0)
   const [searchVersion, setSearchVersion] = useState(0)
+  const confirm = useConfirm()
   const requestRef = useRef(0)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const resultsRef = useRef<HTMLDivElement | null>(null)
@@ -165,7 +167,16 @@ export default function SearchPalette({
     if (targets.length === 0) return
     const count = new Set(targets.map((match) => match.path)).size
     const action = selectedOnly ? '替换此结果所在行' : `替换 ${count} 个文件中的搜索结果`
-    if (!window.confirm(`${action}为“${replacement}”？\n此操作会直接修改磁盘文件。`)) return
+    const choice = await confirm({
+      title: '替换确认',
+      message: `${action}为“${replacement}”？`,
+      detail: '此操作会直接修改磁盘文件。',
+      actions: [
+        { label: '取消', value: 'cancel' },
+        { label: '替换', value: 'replace', primary: true }
+      ]
+    })
+    if (choice !== 'replace') return
     setReplacing(true)
     setError(null)
     setReplaceNotice(null)

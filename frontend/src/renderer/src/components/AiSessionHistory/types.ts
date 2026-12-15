@@ -9,10 +9,10 @@ export interface AiSessionHistoryProps {
   activeId: string | null
   /** 点击某行：切换到该会话 */
   onSelect: (id: string) => void
-  /** 删除某个会话（磁盘日志一并删除，主进程会先弹确认框） */
+  /** 删除某个会话（磁盘日志一并删除，界面层先弹应用内确认框） */
   onDelete: (id: string) => void
   /**
-   * 批量删除选中的会话（主进程只弹一次确认框）。
+   * 批量删除选中的会话（界面层先弹一次应用内确认框）。
    * 返回 true 表示至少删掉了一个，调用方据此清空勾选。
    */
   onDeleteMany: (ids: string[]) => Promise<boolean>

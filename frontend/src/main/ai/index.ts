@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
-import type { MessageBoxOptions, OpenDialogOptions, WebContents } from 'electron'
+import type { OpenDialogOptions, WebContents } from 'electron'
 import { isAbsolute, join } from 'path'
 import {
   MAX_PASTED_IMAGE_BYTES,
@@ -389,10 +389,10 @@ export function registerAiHandlers(): void {
     }
   )
 
-  // 删除会话日志：磁盘文件不可恢复，先在主进程弹确认框
+  // 删除会话日志：确认在渲染进程应用内完成，这里只删磁盘文件
   ipcMain.handle(
     AI_CHANNELS.deleteSession,
-    async (event, cwd: string, id: string): Promise<boolean> => {
+    async (_event, cwd: string, id: string): Promise<void> => {
       const project = requireProjectPath(cwd)
       if (typeof id !== 'string' || id.length === 0) {
         throw new Error('sessionId 无效')
@@ -401,33 +401,15 @@ export function registerAiHandlers(): void {
       if (running.has(id)) {
         throw new Error('该会话正在执行，无法删除')
       }
-      const summary = (await sessions.list(project)).find((item) => item.id === id)
-      const options: MessageBoxOptions = {
-        type: 'warning',
-        buttons: ['取消', '删除'],
-        defaultId: 0,
-        cancelId: 0,
-        title: '删除会话',
-        message: `确定要删除会话「${summary?.title ?? id}」吗？`,
-        detail: '该会话的全部消息将被永久删除，且无法恢复。'
-      }
-      const window = BrowserWindow.fromWebContents(event.sender)
-      const result = window
-        ? await dialog.showMessageBox(window, options)
-        : await dialog.showMessageBox(options)
-      if (result.response !== 1) {
-        return false
-      }
       await removeSessionArtifacts(project, id)
-      return true
     }
   )
 
-  // 批量删除会话日志：不可恢复的操作只弹一次确认框，确认后逐个删除。
+  // 批量删除会话日志：确认在渲染进程只做一次，这里逐个删除。
   // 正在执行的会话还在往文件里写，删了会被重新创建，先摘出来跳过。
   ipcMain.handle(
     AI_CHANNELS.deleteSessions,
-    async (event, cwd: string, ids: string[]): Promise<AiSessionsDeleteResult> => {
+    async (_event, cwd: string, ids: string[]): Promise<AiSessionsDeleteResult> => {
       const project = requireProjectPath(cwd)
       // 去重：同一会话被重复选中时只按一次处理
       const uniqueIds = [...new Set(validateSessionIds(ids))]
@@ -435,32 +417,9 @@ export function registerAiHandlers(): void {
       const skipped: AiSessionDeleteSkip[] = uniqueIds
         .filter((id) => running.has(id))
         .map((id) => ({ id, reason: '该会话正在执行，无法删除' }))
-      // 全都删不了时不弹确认框，直接把原因带回界面
+      // 全都删不了时直接跳过，把原因带回界面
       if (deletable.length === 0) {
-        return { status: 'deleted', deleted: [], skipped }
-      }
-      const summaries = new Map((await sessions.list(project)).map((item) => [item.id, item]))
-      // 确认框里只列前几个标题，避免选中几十个时把对话框撑爆
-      const titles = deletable.map((id) => `「${summaries.get(id)?.title ?? id}」`)
-      const detail =
-        `${titles.slice(0, 5).join('、')}${titles.length > 5 ? ' 等' : ''}\n` +
-        '这些会话的全部消息将被永久删除，且无法恢复。' +
-        (skipped.length > 0 ? `\n另有 ${skipped.length} 个会话正在执行，已跳过。` : '')
-      const options: MessageBoxOptions = {
-        type: 'warning',
-        buttons: ['取消', '删除'],
-        defaultId: 0,
-        cancelId: 0,
-        title: '批量删除会话',
-        message: `确定要删除选中的 ${deletable.length} 个会话吗？`,
-        detail
-      }
-      const window = BrowserWindow.fromWebContents(event.sender)
-      const result = window
-        ? await dialog.showMessageBox(window, options)
-        : await dialog.showMessageBox(options)
-      if (result.response !== 1) {
-        return { status: 'canceled' }
+        return { deleted: [], skipped }
       }
       const deleted: string[] = []
       for (const id of deletable) {
@@ -472,7 +431,7 @@ export function registerAiHandlers(): void {
           skipped.push({ id, reason: `删除失败：${errorMessage(error)}` })
         }
       }
-      return { status: 'deleted', deleted, skipped }
+      return { deleted, skipped }
     }
   )
 

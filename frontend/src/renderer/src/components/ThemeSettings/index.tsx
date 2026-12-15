@@ -6,6 +6,7 @@ import { useTheme } from '../../hooks/useTheme'
 import { extractErrorMessage } from '../../lib/errorMessage'
 import { syncImportedThemes } from '../../lib/theme'
 import type { AppTheme } from '../../lib/theme'
+import { useConfirm } from '../ConfirmDialog/context'
 import { Button } from '../ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card'
 
@@ -105,6 +106,7 @@ export default function ThemeSettings(): React.JSX.Element {
   const [result, setResult] = useState<ThemeImportResult | null>(null)
   const [appliedLabel, setAppliedLabel] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const confirm = useConfirm()
 
   const importedCount = themes.filter((theme) => theme.origin === 'imported').length
 
@@ -136,22 +138,38 @@ export default function ThemeSettings(): React.JSX.Element {
     }
   }, [importing, setThemeId])
 
-  const handleDelete = useCallback(async (id: string): Promise<void> => {
-    setDeletingId(id)
-    setError(null)
-    setResult(null)
-    try {
-      const deleted = await window.api.deleteImportedTheme(id)
-      if (deleted) {
-        // 删除的是当前主题时，syncImportedThemes 会回退到内置主题
-        await syncImportedThemes()
+  const handleDelete = useCallback(
+    async (id: string): Promise<void> => {
+      const label = themes.find((theme) => theme.id === id)?.label ?? id
+      const choice = await confirm({
+        title: '删除主题',
+        message: `确定要删除导入的主题「${label}」吗？`,
+        detail: '只删除本机导入的这份主题，不影响原 VS Code 主题文件。',
+        actions: [
+          { label: '取消', value: 'cancel' },
+          { label: '删除', value: 'delete', primary: true }
+        ]
+      })
+      if (choice !== 'delete') {
+        return
       }
-    } catch (reason) {
-      setError(extractErrorMessage(reason))
-    } finally {
-      setDeletingId(null)
-    }
-  }, [])
+      setDeletingId(id)
+      setError(null)
+      setResult(null)
+      try {
+        const deleted = await window.api.deleteImportedTheme(id)
+        if (deleted) {
+          // 删除的是当前主题时，syncImportedThemes 会回退到内置主题
+          await syncImportedThemes()
+        }
+      } catch (reason) {
+        setError(extractErrorMessage(reason))
+      } finally {
+        setDeletingId(null)
+      }
+    },
+    [confirm, themes]
+  )
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">

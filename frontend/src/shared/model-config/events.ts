@@ -4,7 +4,7 @@ export const MODEL_CONFIG_CHANNELS = {
   create: 'modelConfig:create',
   update: 'modelConfig:update',
   delete: 'modelConfig:delete',
-  /** 删除全部模型配置（主进程弹确认框） */
+  /** 删除全部模型配置（确认在渲染进程的应用内对话框完成） */
   deleteAll: 'modelConfig:deleteAll',
   /** 拉取远程模型列表（主进程发请求，返回归一化后的待导入字段） */
   fetchRemote: 'modelConfig:fetchRemote',
