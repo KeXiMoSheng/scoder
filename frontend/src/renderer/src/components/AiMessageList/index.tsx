@@ -168,6 +168,8 @@ export default function AiMessageList({
             onOpenFile={onOpenFile}
           />
         )
+      case 'notice':
+        return <NoticeCard key={message.id} text={message.text} />
     }
     return null
   }
@@ -361,6 +363,20 @@ function UserBubble({
           ) : null}
         </div>
       </div>
+    </div>
+  )
+}
+
+/**
+ * 后台任务通知（如子智能体结算）：不是在右对齐的用户气泡里，
+ * 而是一张中性提示卡片，说明这条内容来自运行时而不是用户输入。
+ */
+function NoticeCard({ text }: { text: string }): React.JSX.Element {
+  return (
+    <div className="mb-3 rounded-md border border-line bg-elevated/60 px-2.5 py-2">
+      <p className="m-0 text-[12px] leading-[1.6] break-words whitespace-pre-wrap text-dim">
+        {text}
+      </p>
     </div>
   )
 }

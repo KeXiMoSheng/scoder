@@ -16,6 +16,9 @@ export const MAX_PENDING_STEERING = 8
 /** 排队等下一轮的消息上限：避免无人消费时无限堆积 */
 export const MAX_QUEUED_TURNS = 20
 
+/** 后台任务通知（子智能体完成等）上限：通知优先并入下一步或唤醒新一轮 */
+export const MAX_PENDING_NOTICES = 20
+
 /** 一条待送达的消息：内容块已经按工作区解析、图片已经入库 */
 export interface PendingMessage {
   /** 渲染进程生成的 id：送达时原样带回，界面据此收掉排队行 / 待送达气泡 */
@@ -35,6 +38,8 @@ export class PendingInbox {
   private readonly steers: PendingMessage[] = []
   /** 等当前这一轮结束后逐条成为新一轮的消息 */
   private readonly waiting: PendingMessage[] = []
+  /** 后台任务结算通知：不是用户输入，优先并入当前步或唤醒新一轮 */
+  private readonly notices: PendingMessage[] = []
 
   /** 待送达的插话条数 */
   get steerCount(): number {
@@ -56,9 +61,14 @@ export class PendingInbox {
     return this.waiting.length > 0
   }
 
+  /** 是否还有后台任务通知待注入 */
+  get hasNotices(): boolean {
+    return this.notices.length > 0
+  }
+
   /** 两份队列是否都为空：空队列可以从会话表里清掉 */
   get isEmpty(): boolean {
-    return this.steers.length === 0 && this.waiting.length === 0
+    return this.steers.length === 0 && this.waiting.length === 0 && this.notices.length === 0
   }
 
   /** 排队中的消息（只读快照，按入队顺序） */
@@ -95,9 +105,31 @@ export class PendingInbox {
     this.waiting.push(message)
   }
 
+  /**
+   * 排入一条后台任务通知。
+   * @throws Error 队列已满或 id 重复
+   */
+  notice(message: PendingMessage): void {
+    this.assertNew(message)
+    if (this.notices.length >= MAX_PENDING_NOTICES) {
+      throw new Error(`后台通知最多保留 ${MAX_PENDING_NOTICES} 条，请先处理已有通知`)
+    }
+    this.notices.push(message)
+  }
+
   /** 取走全部待送达的插话：下一步开始前调用一次，按入队顺序并入请求 */
   claimSteers(): PendingMessage[] {
     return this.steers.splice(0, this.steers.length)
+  }
+
+  /** 取走全部后台任务通知：下一步开始前调用一次，按到达顺序注入 */
+  claimNotices(): PendingMessage[] {
+    return this.notices.splice(0, this.notices.length)
+  }
+
+  /** 取走最早一条后台通知：轮末收尾竞态里用来立即唤醒空闲会话 */
+  shiftNotice(): PendingMessage | undefined {
+    return this.notices.shift()
   }
 
   /** 取走最早的一条插话：轮末剩余时接续成下一轮 */
@@ -114,13 +146,19 @@ export class PendingInbox {
    * 轮末接续：插话优先（它本来就要并进这一轮），其次才是明确排队的消息。
    * @returns 下一条要开一轮的消息与投递方式；两份队列都空时返回 undefined
    */
-  takeNext(): { message: PendingMessage; mode: 'queue' | 'steer' } | undefined {
+  takeNext(): { message: PendingMessage; mode: 'queue' | 'steer' | 'notice' } | undefined {
     const steer = this.shiftSteer()
     if (steer !== undefined) {
       return { message: steer, mode: 'steer' }
     }
-    const queued = this.shiftQueued()
-    return queued === undefined ? undefined : { message: queued, mode: 'queue' }
+    const notice = this.notices[0]
+    const queued = this.waiting[0]
+    if (notice !== undefined && (queued === undefined || notice.time <= queued.time)) {
+      this.notices.shift()
+      return { message: notice, mode: 'notice' }
+    }
+    const nextQueued = this.shiftQueued()
+    return nextQueued === undefined ? undefined : { message: nextQueued, mode: 'queue' }
   }
 
   /** 丢弃全部插话并返回它们：本轮中止时把文本还给输入框 */
@@ -132,7 +170,8 @@ export class PendingInbox {
   clearAll(): PendingMessage[] {
     return [
       ...this.steers.splice(0, this.steers.length),
-      ...this.waiting.splice(0, this.waiting.length)
+      ...this.waiting.splice(0, this.waiting.length),
+      ...this.notices.splice(0, this.notices.length)
     ]
   }
 
@@ -172,7 +211,7 @@ export class PendingInbox {
 
   /** 两条队列里的 id 必须唯一：重复提交同一条消息会让界面无法判断哪行该收掉 */
   private assertNew(message: PendingMessage): void {
-    const duplicate = [...this.steers, ...this.waiting].some(
+    const duplicate = [...this.steers, ...this.waiting, ...this.notices].some(
       (item) => item.requestId === message.requestId
     )
     if (duplicate) {

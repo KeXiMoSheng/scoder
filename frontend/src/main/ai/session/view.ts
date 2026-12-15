@@ -46,6 +46,17 @@ export function toMessageViews(
     switch (event.type) {
       case 'user/message': {
         const text = textOf(event.data.content)
+        if (event.data.notice === true) {
+          if (text.length > 0) {
+            views.push({
+              kind: 'notice',
+              id: `notice-${event.seq}`,
+              time: event.time,
+              text
+            })
+          }
+          break
+        }
         const attachments = attachmentsOf(event.data.content)
         if (text.length > 0 || attachments.length > 0) {
           views.push({

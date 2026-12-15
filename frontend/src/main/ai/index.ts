@@ -56,6 +56,8 @@ import type { SessionBlock, SessionEvent } from './session/types'
 import { attachmentsOf, modelTextOf, textOf, toMessageViews } from './session/view'
 import { loadActiveSkills } from './skills/loader'
 import { parseSkillCommands, unknownSkillMessage } from './skills/command'
+import { settlementNoticeText, type SubagentSettlement } from './subagents/notice'
+import { abortAllSubagents, abortSubagentsForSession } from './subagents/runtime'
 import { errorMessage } from './tools/registry'
 
 /**
@@ -116,6 +118,20 @@ const running = new Map<string, RunningTurn>()
  */
 const inboxes = new Map<string, PendingInbox>()
 
+/**
+ * 会话最近一次发送时的连接信息。
+ * 后台子智能体可能在父级本轮结束之后才完成：那时要用这里保存的窗口与模型信息
+ * 把结算通知写回父会话，并在它空闲时自动唤醒下一轮。
+ */
+interface SessionBridge {
+  readonly sender: WebContents
+  readonly cwd: string
+  readonly modelConfigId: number
+  readonly model: OpenAiConfig
+}
+
+const sessionBridges = new Map<string, SessionBridge>()
+
 /** 取（或新建）一个会话的收件箱 */
 function inboxFor(sessionId: string): PendingInbox {
   let inbox = inboxes.get(sessionId)
@@ -131,6 +147,127 @@ function releaseInboxIfEmpty(sessionId: string, inbox: PendingInbox): void {
   if (inbox.isEmpty && inboxes.get(sessionId) === inbox) {
     inboxes.delete(sessionId)
   }
+}
+
+/**
+ * 一轮对话（或后台子智能体唤醒的一轮）真正收尾后的统一清理。
+ * 删除会话执行状态、退回未送达的插话、释放空收件箱并关闭还挂起的询问。
+ */
+function finalizeTurn(
+  sessionId: string,
+  inbox: PendingInbox,
+  emit: (event: AiEvent) => void,
+  wakeNotices: boolean
+): void {
+  // 先注销这个会话：此后到达的插话会被明确拒绝，文本退回输入框
+  running.delete(sessionId)
+  // 收尾之后才到、或没来得及送达的插话：文本还给输入框，不能让用户白敲。
+  // 排队消息与后台通知保留：它们是用户明确要等的下一轮或待处理结果。
+  const dropped = inbox.clearSteers()
+  if (dropped.length > 0) {
+    emit({ type: 'steering-cleared', texts: dropped.map((item) => modelTextOf(item.content)) })
+  }
+  releaseInboxIfEmpty(sessionId, inbox)
+  // 本轮已经收尾：还挂着的询问不可能再被这条调用消费，统一按结束收尾
+  questions.closeSession(sessionId)
+  // 竞态：结算通知可能恰好在 startTurn 退出后、finally 执行前入队。
+  // 这时已没有执行中的轮次来消费它，立即用这条通知唤醒下一轮。
+  // 用户主动中止的轮次不自动再开一轮，通知留到下一次用户输入时再并入。
+  if (wakeNotices && inbox.hasNotices) {
+    const bridge = sessionBridges.get(sessionId)
+    if (bridge !== undefined && !bridge.sender.isDestroyed()) {
+      const notice = inbox.shiftNotice()
+      if (notice !== undefined) {
+        void wakeSessionWithNotice(bridge, sessionId, notice)
+      }
+    }
+  }
+}
+
+/**
+ * 后台子智能体结算：登记到父会话的收件箱。
+ * 父级还在执行时在下一个步边界并入（或轮末接续成下一轮）；
+ * 父级已经空闲时新建一轮，用通知作为开场输入并自动唤醒模型。
+ */
+function deliverSubagentSettlement(sessionId: string, settlement: SubagentSettlement): void {
+  // 被用户中止的子智能体不再唤醒父级，避免刚停止又因通知自动开一轮
+  if (settlement.stopReason === 'aborted') {
+    return
+  }
+  const bridge = sessionBridges.get(sessionId)
+  if (bridge === undefined || bridge.sender.isDestroyed()) {
+    return
+  }
+  const message: PendingMessage = {
+    requestId: `subagent-${settlement.childSessionId}-${settlement.stopReason}`,
+    content: [{ type: 'text', text: settlementNoticeText(settlement) }],
+    time: Date.now()
+  }
+  const entry = running.get(sessionId)
+  if (entry !== undefined) {
+    try {
+      entry.inbox.notice(message)
+    } catch (error) {
+      emitAiEvent(bridge.sender, sessionId, {
+        type: 'error',
+        message: `后台子智能体通知未能入队：${errorMessage(error)}`
+      })
+    }
+    return
+  }
+  void wakeSessionWithNotice(bridge, sessionId, message)
+}
+
+/**
+ * 空闲会话收到后台通知：占住会话、建好工作区文件系统，以通知为开场输入跑一轮。
+ * 父级在此时恰好又开始执行时，通知改放进它的收件箱，不并发开两轮。
+ */
+async function wakeSessionWithNotice(
+  bridge: SessionBridge,
+  sessionId: string,
+  message: PendingMessage
+): Promise<void> {
+  const inbox = inboxFor(sessionId)
+  if (running.has(sessionId)) {
+    inbox.notice(message)
+    return
+  }
+  const controller = new AbortController()
+  const entry: RunningTurn = {
+    controller,
+    inbox,
+    supportsVision: resolveModelCapabilities(bridge.model).vision,
+    fs: null
+  }
+  running.set(sessionId, entry)
+  let fs: FileSystemService
+  try {
+    fs = await LocalFileSystem.create(bridge.cwd)
+    entry.fs = fs
+  } catch (error) {
+    running.delete(sessionId)
+    releaseInboxIfEmpty(sessionId, inbox)
+    emitAiEvent(bridge.sender, sessionId, {
+      type: 'error',
+      message: `后台子智能体完成通知无法唤醒会话：${errorMessage(error)}`
+    })
+    return
+  }
+  const emit = (payload: AiEvent): void => {
+    emitAiEvent(bridge.sender, sessionId, payload)
+  }
+  void startTurn({
+    request: { sessionId, modelConfigId: bridge.modelConfigId, cwd: bridge.cwd, prompt: '' },
+    fs,
+    inbox,
+    model: bridge.model,
+    signal: controller.signal,
+    emit,
+    firstInput: { blocks: [...message.content], notice: true },
+    onSubagentSettled: (settlement) => deliverSubagentSettlement(sessionId, settlement)
+  }).finally(() => {
+    finalizeTurn(sessionId, inbox, emit, !controller.signal.aborted)
+  })
 }
 
 /** 收件箱 → 界面重建所需的待发行（排队在前，插话在后） */
@@ -194,6 +331,15 @@ export function registerAiHandlers(): void {
     const emit = (payload: AiEvent): void => {
       emitAiEvent(event.sender, request.sessionId, payload)
     }
+    sessionBridges.set(request.sessionId, {
+      sender: event.sender,
+      cwd: request.cwd,
+      modelConfigId: request.modelConfigId,
+      model: modelConfig
+    })
+    const onSubagentSettled = (settlement: SubagentSettlement): void => {
+      deliverSubagentSettlement(request.sessionId, settlement)
+    }
     // 立即返回：本轮进展通过事件推送，不让 invoke 挂到整轮结束
     void startTurn({
       request,
@@ -201,19 +347,10 @@ export function registerAiHandlers(): void {
       inbox,
       model: modelConfig,
       signal: controller.signal,
-      emit
+      emit,
+      onSubagentSettled
     }).finally(() => {
-      // 先注销这个会话：此后到达的插话会被明确拒绝，文本退回输入框
-      running.delete(request.sessionId)
-      // 收尾之后才到、或没来得及送达的插话：文本还给输入框，不能让用户白敲。
-      // 排队消息保留：它们是用户明确要等的下一轮，停止一次生成不该把它们清掉。
-      const dropped = inbox.clearSteers()
-      if (dropped.length > 0) {
-        emit({ type: 'steering-cleared', texts: dropped.map((item) => modelTextOf(item.content)) })
-      }
-      releaseInboxIfEmpty(request.sessionId, inbox)
-      // 本轮已经收尾：还挂着的询问不可能再被这条调用消费，统一按结束收尾
-      questions.closeSession(request.sessionId)
+      finalizeTurn(request.sessionId, inbox, emit, !controller.signal.aborted)
     })
   })
 
@@ -337,6 +474,7 @@ export function registerAiHandlers(): void {
   ipcMain.on(AI_CHANNELS.abort, (_event, sessionId: string): void => {
     if (typeof sessionId !== 'string') return
     running.get(sessionId)?.controller.abort()
+    abortSubagentsForSession(sessionId)
   })
 
   // 手动压缩：把较早的、已经结束的轮次折叠成摘要（原文仍保留在日志里）。
@@ -655,6 +793,9 @@ export function registerAiHandlers(): void {
  * @param id 会话 id
  */
 async function removeSessionArtifacts(project: string, id: string): Promise<void> {
+  // 会话删除后不再展示它的通知，也不再让它名下的后台子智能体继续跑
+  sessionBridges.delete(id)
+  abortSubagentsForSession(id)
   await sessions.remove(project, id)
   // 会话没了，它名下的排队消息也不该继续存在
   inboxes.delete(id)
@@ -682,6 +823,13 @@ async function startTurn(options: {
   model: OpenAiConfig
   signal: AbortSignal
   emit: (event: AiEvent) => void
+  /**
+   * 本轮的开场输入覆盖：后台通知唤醒时直接给出内容块并标记 notice，
+   * 不走用户消息的附件解析与 slash 命令。
+   */
+  firstInput?: { blocks: SessionBlock[]; notice: true }
+  /** 后台子智能体结算通知出口：跨轮次保留，子智能体完成后仍可写回本会话 */
+  onSubagentSettled?: (settlement: SubagentSettlement) => void
 }): Promise<void> {
   const { request, fs, inbox, model, signal, emit } = options
   // 记忆开关与条目每轮现读：用户在设置页改完，下一条消息立即生效
@@ -696,13 +844,15 @@ async function startTurn(options: {
   }
   try {
     let current = request
-    let initialBlocks: SessionBlock[] | undefined
+    let initialBlocks: SessionBlock[] | undefined = options.firstInput?.blocks
     let delivery: { requestId: string; mode: AiDeliveryMode } | undefined
+    let notice = options.firstInput?.notice === true
     for (;;) {
       const reason = await runTurn({
         request: current,
         ...(initialBlocks === undefined ? {} : { initialBlocks }),
         ...(delivery === undefined ? {} : { delivery }),
+        ...(notice ? { notice: true } : {}),
         inbox,
         model,
         fs,
@@ -724,7 +874,10 @@ async function startTurn(options: {
         skills: await loadActiveSkills(request.cwd),
         capabilities: resolveModelCapabilities(model),
         emit: emitWithCollect,
-        signal
+        signal,
+        ...(options.onSubagentSettled === undefined
+          ? {}
+          : { onSubagentSettled: options.onSubagentSettled })
       })
       // 中止与出错不接续：那是用户主动停止，或这一轮不该继续往下跑
       if (reason !== 'done') {
@@ -736,9 +889,17 @@ async function startTurn(options: {
         break
       }
       // 轮末剩下的消息成为下一轮的开场输入：内容块已经解析过，直接复用
-      current = { ...request, prompt: modelTextOf(next.message.content), attachments: [] }
       initialBlocks = [...next.message.content]
-      delivery = { requestId: next.message.requestId, mode: next.mode }
+      if (next.mode === 'notice') {
+        // 后台通知：不是用户输入，prompt 留空（不参与标题与记忆提炼）
+        current = { ...request, prompt: '', attachments: [] }
+        delivery = undefined
+        notice = true
+      } else {
+        current = { ...request, prompt: modelTextOf(next.message.content), attachments: [] }
+        delivery = { requestId: next.message.requestId, mode: next.mode }
+        notice = false
+      }
     }
     // 自动生成：本轮正常结束后提炼记忆，失败只记日志，不影响已经结束的对话
     if (memorySettings.autoGenerate && !signal.aborted && request.prompt.trim().length > 0) {
@@ -1062,4 +1223,5 @@ export function abortAllAiRuns(): void {
     entry.controller.abort()
   }
   running.clear()
+  abortAllSubagents()
 }

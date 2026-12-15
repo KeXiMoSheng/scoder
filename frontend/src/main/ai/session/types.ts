@@ -78,7 +78,12 @@ export interface SessionEventMap {
    * steering 表示这条输入是生成过程中插进来的：它落在某一轮内部，
    * 重开会话时仍能看出这层来源，与开新一轮的普通消息区分。
    */
-  'user/message': { content: SessionBlock[]; steering?: true }
+  'user/message': {
+    content: SessionBlock[]
+    steering?: true
+    /** 后台任务通知（如子智能体结算）：不是用户输入，展示为提示卡片 */
+    notice?: true
+  }
   /** 一次模型调用开始 */
   'step/start': { turn: number; step: number }
   /**

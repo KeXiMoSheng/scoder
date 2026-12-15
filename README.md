@@ -19,6 +19,7 @@ scoder（全称 **Super Coder**）是一款本地运行的 AI 编码桌面应用
 - 删除技能：列表每行右侧的删除按钮走应用内确认框（与「记忆」的清空确认同一套），确认后删掉磁盘上那一份——目录型技能整目录连资源一起删，扁平技能只删那一个 `.md`，用户级与项目级按来源区分、不会误删另一个来源；顺手把禁用名单里残留的同名条目清掉，免得以后再装同名技能一上来就是停用状态
 - 技能包导入：设置页「技能」里的「导入」是个下拉菜单——先选装到**项目级**（工作区 `.scoder/skills/`，只在这个工作区可见）还是**用户级**（`~/.scoder/skills/`，所有项目可见），再选一个包含 Skills 的 `.zip`。包内每个含 `SKILL.md` 的目录是一个技能（整包只有根级 `SKILL.md` 时整包算一个技能，资源文件按原样保留），技能名取 frontmatter 的 `name`、缺省取目录名并规范成小写连字符；装完立即出现在列表里、下一条消息生效，同名技能整体覆盖。越界路径（`..`、盘符）、加密条目与超过体积上限（50 MB 压缩包 / 100 MB 解压后 / 单文件 20 MB，与 `read_image` 的源文件上限对齐）的包一律拒绝
 - 主动询问：模型不清楚需求、需要在几个方案里取舍，或即将做不可逆的改动时，调用 `ask_user_question` 提出带选项的问题（支持多问题、多选与自由输入）；多个问题用分页逐题切换，不把整组问题平铺出来，等待回答、已停止和已回答之后都可以翻页回看，本轮暂停并等待用户回答后再继续；问题与回答随工具卡片进入会话日志，重开会话时按原样回放
+- 子智能体：模型可以调用 `subagent` 把一件范围明确、可以独立完成的事交给后台子智能体，调用立即返回子智能体名字（`agent-1`、`agent-2`…），不阻塞当前这一轮；子智能体有自己的上下文与独立会话，看不到本会话历史，只能用任务说明工作；除 `ask_user_question` 外沿用同一套工具，默认只允许一层（子智能体不能再委派，到上限时连委派工具一起隐藏）。多个互不依赖的委派可以放在同一条消息里并行；父级继续做其他工作，也可以先结束本轮——子智能体完成后，最终答复与改动文件清单会作为一条「后台子智能体已完成」通知回到会话（父级还在执行就在下一个步边界并入，空闲时自动唤醒新一轮）；同一根会话同时最多 8 个子智能体。子智能体的流式过程不进入当前对话，文件改动会照常刷新文件树，但不属于本轮的 diff——父级收到通知后要先看 diff、跑测试再向用户汇报；多个子智能体共享工作区，由模型自行划分互不重叠的改动范围
 
 - 识图：`read_image` 把工作区里的 PNG / JPEG / WebP / GIF 直接交给视觉模型查看（不是文字描述）。单张源文件上限 20 MB；超过 2048 px 的长边或 4 MB 的编码体积会自动缩小/重编码（PNG、JPEG 可本地缩放，WebP / GIF 超限时提示转格式）。图片按内容寻址存在 `userData/ai-images`，会话日志只记引用，历史重放时图片与当初完全一致
 - 浏览器自测：AI 打开 http/https 页面时，编辑器会新增一个浏览器页签显示当前页面；AI 可以在同一个页面上读取标题 / 可见文字 / 可交互元素（eN 引用）并点击或输入，再把当前视口截图交给自己查看，用于前端联调与回归自测。同一会话跨轮次保留页面与登录状态，页面随页签关闭、主窗口关闭或应用退出销毁；页面运行在独立的内存分区里，禁用 Node 与弹窗，摄像头 / 定位等权限一律拒绝
@@ -141,6 +142,19 @@ scoder/
 | 手动浏览页签的入口与默认行为 | `frontend/src/main/browser/manager.ts` 的 `openManual()`（固定一个手动页签，复用不重建）；按钮在 `renderer/src/components/TitleBar`，`openManual` 不预载地址，地址栏留空由用户输入 |
 | 工具卡片的标题与摘要 | `frontend/src/renderer/src/lib/toolRow.ts` 的 `TOOL_ROW_DEFINITIONS`；截图走现成的 `image` 卡片 |
 
+### 子智能体的扩展点
+
+委派按 deepseek-harness 的 activation 思路拆成启动与结算两条边：父级工具调用立即返回激活信息，后台管理器持有子会话生命周期，结束时把最终答复与改动文件作为通知消息交回父会话。子级从零开始（spawn，不继承会话历史），只回一份最终答复；循环、工具与提示词都复用现有实现，因此每个扩展点都落在同一个文件里：
+
+| 想扩展的方向 | 改哪里 |
+| --- | --- |
+| 允许更深的嵌套（或收紧到禁止委派） | `frontend/src/main/ai/subagents/task.ts` 的 `DEFAULT_SUBAGENT_MAX_DEPTH`；深度由 `run.ts` 在每次委派前检查，超限直接拒绝 |
+| 子智能体能用的工具（新增/隐藏） | `frontend/src/main/ai/subagents/childTools.ts`：`CHILD_HIDDEN_TOOLS` 与深度判断，复制的是同一批工具定义 |
+| 子智能体的执行方式（并行、命名、后台结算、继续对话） | `frontend/src/main/ai/subagents/manager.ts`：命名、每棵委派树 8 个并发容量、父级取消联动与结算通知；`run.ts` 负责单次子会话执行，`ai/index.ts` 把通知写回父会话（执行中并入下一步，空闲时唤醒新一轮） |
+| 委派角色与交付规则（提示词） | `frontend/src/main/ai/prompt.ts` 的 `delegationSection` / `childReportSection`，位置由 `subagents/context.ts` 推导 |
+| 工具行与卡片（任务名称、答复展开） | `frontend/src/main/ai/tools/subagent.ts` 的 `presentCall` / `presentResult` 与 `frontend/src/renderer/src/lib/toolRow.ts` |
+| 子会话日志的位置与清理 | `frontend/src/main/ai/subagents/runtime.ts` 的 `SUBAGENT_SESSIONS_DIR_NAME`；日志独立于用户会话，不会进入历史列表 |
+
 ## 技术栈
 
 | 领域     | 选型                                                              |
@@ -208,6 +222,7 @@ npm run lint        # ESLint
 npm run format      # Prettier 格式化
 npm run test:image  # 图片格式识别冒烟测试（纯函数，不需要 Electron）
 npm run test:compaction # 会话压缩冒烟测试（边界选择、摘要重放、压缩标记）
+npm run test:subagent  # 子智能体冒烟测试（深度预算、子级工具裁剪、提示词、真实 runTurn 落盘、后台并行与结算通知）
 npm run test:terminal # 常驻终端冒烟测试（真实 bash pty：不可见完成标记、后台服务、中断、交互式程序）
 npm run test:browser # 浏览器代理冒烟测试（Electron WebContentsView；Linux 下自动使用 ozone headless）
 ```
@@ -281,6 +296,7 @@ curl http://127.0.0.1:39200/api/v1/health
 | --------------------------------------- | ------------------------------------------------------ |
 | `scoder.db`                             | SQLite：模型配置（`model_configs`）、应用设置（`app_settings`） |
 | `sessions/<projectKey>/<sessionId>.jsonl` | AI 会话日志（追加式 JSONL）                          |
+| `subagent-sessions/<projectKey>/<sessionId>.jsonl` | 子智能体会话日志（独立目录，不进入历史列表；用于排查委派过程） |
 | `ai-change-snapshots/`                  | AI 改动前的文件快照，供行内 diff 使用                  |
 | `ai-images/objects/<xx>/<sha256>.<ext>` | `read_image` 读过的图片与粘贴的图片（内容寻址，只增不删，可跨会话复用） |
 | `ai-images/pasted/<sha8>/<文件名>` | 上面对象的硬链接：点开消息里的图片标签时按这个可读文件名打开预览 |

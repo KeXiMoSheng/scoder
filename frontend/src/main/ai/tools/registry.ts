@@ -1,9 +1,12 @@
 import type { JsonValue, ToolCardView, ToolParameterSchema } from '../../../shared/ai/types'
+import type { McpPromptServer } from '../../../shared/mcp/types'
 import type { ObservationStore } from '../fs/observation'
 import type { FileSystemService } from '../fs/service'
 import type { ToolImageRef } from '../images/types'
+import type { OpenAiConfig } from '../llm/openai'
 import type { QuestionBroker } from '../questions/broker'
 import type { SkillRecord } from '../skills/discover'
+import type { SubagentSettlement } from '../subagents/notice'
 
 /** 工具执行上下文：由循环在每次调用时构造，工具不得跨调用缓存 */
 export interface ToolContext {
@@ -32,6 +35,26 @@ export interface ToolContext {
    * skill 工具只按名字取用，不再自己扫盘，避免「提示里列了」和「加载得到」两套口径。
    */
   skills: readonly SkillRecord[]
+  /**
+   * 本轮模型连接。
+   * 目前只有 subagent 工具使用：子智能体必须沿用父级同一份模型配置。
+   */
+  model?: OpenAiConfig
+  /** 本轮模型配置主键：子会话的 turn/start 要记录同一个来源 */
+  modelConfigId?: number
+  /** 当前已连接的 MCP 服务端：子智能体的系统提示据此描述外部工具 */
+  mcpServers?: readonly McpPromptServer[]
+  /**
+   * 通知界面有文件落盘（相对工作区根）。
+   * 工具自己的改动由循环统一通知；这条通道供启动子智能体的工具转交子级改动。
+   */
+  notifyFilesChanged?: (paths: readonly string[]) => void
+  /**
+   * 后台子智能体完成后的通知出口（主进程 AI 服务注入）。
+   * 子智能体在独立会话跑完才调用，可能发生在父级本轮已结束之后；
+   * 循环把它从 RunTurnOptions 原样传进来，工具自己不持有生命周期。
+   */
+  onSubagentSettled?: (settlement: SubagentSettlement) => void
 }
 
 /** 一次落盘改动的基线信息：循环据此为本轮第一次改动保存快照 */

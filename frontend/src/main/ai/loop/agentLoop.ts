@@ -17,6 +17,7 @@ import type { ToolImageRef } from '../images/types'
 import type { ChatMessage, ChatToolCall, OpenAiConfig, StreamDelta } from '../llm/openai'
 import { streamChat, toOpenAiTools } from '../llm/openai'
 import { buildSystemPrompt, DEFAULT_MEMORY_CONTEXT, type MemoryPromptContext } from '../prompt'
+import type { DelegationPromptContext } from '../prompt'
 import { toAttachmentBlocks } from '../session/attachments'
 import { compactBeforeTurn } from '../session/compaction'
 import type { SessionStore } from '../session/store'
@@ -25,6 +26,8 @@ import type { SessionBlock } from '../session/types'
 import { attachmentsOf, imageRefsOf, modelTextOf, textOf } from '../session/view'
 import type { SkillRecord } from '../skills/discover'
 import { parseSkillCommands, renderSkillInstructions, unknownSkillMessage } from '../skills/command'
+import { subagentPromptContext } from '../subagents/context'
+import type { SubagentSettlement } from '../subagents/notice'
 import { errorMessage, type ToolExecutionResult, type ToolRegistry } from '../tools/registry'
 import type { QuestionBroker } from '../questions/broker'
 import type { McpPromptServer } from '../../../shared/mcp/types'
@@ -52,6 +55,11 @@ export interface RunTurnOptions {
    * 落盘后用它通知界面，界面据此把排队行或待送达气泡换成对话里的正式气泡。
    */
   delivery?: { readonly requestId: string; readonly mode: AiDeliveryMode }
+  /**
+   * 本轮的开场输入是一条后台通知（如子智能体结算）而不是用户消息：
+   * 落盘时标记 notice，界面展示为提示卡片。
+   */
+  notice?: boolean
   /** 本轮的待发收件箱：每一步开始前把用户插进来的话并进对话 */
   inbox: PendingInbox
   model: OpenAiConfig
@@ -90,6 +98,16 @@ export interface RunTurnOptions {
   emit: (event: AiEvent) => void
   /** 用户中止信号 */
   signal: AbortSignal
+  /**
+   * 跳过首轮标题润色。
+   * 子智能体会话不出现在历史列表里，起名既没用又要多一次模型调用。
+   */
+  skipTitle?: boolean
+  /**
+   * 后台子智能体结算通知出口：主进程 AI 服务提供，跨轮次有效。
+   * 循环只把它转交给工具上下文，由子智能体管理器在完成后调用。
+   */
+  onSubagentSettled?: (settlement: SubagentSettlement) => void
 }
 
 /**
@@ -169,7 +187,8 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
     supportsVision,
     memory,
     skills,
-    commands.invoked
+    commands.invoked,
+    subagentPromptContext(registry)
   )
   // 文本模型不下发 read_image：工具列表里没有它，模型就不会为一次注定失败的调用付费
   const tools = toOpenAiTools(
@@ -178,8 +197,8 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
   let reason: AiTurnEndReason = 'done'
 
   // 首轮异步润色标题：与主回复并行，不阻塞也不影响结果；失败保留默认标题。
-  // 只发了图片、没有文字时跳过：没有可概括的内容
-  if (turn === 1 && request.prompt.trim().length > 0) {
+  // 只发了图片、没有文字时跳过：没有可概括的内容；子智能体会话不需要标题
+  if (!options.skipTitle && turn === 1 && request.prompt.trim().length > 0) {
     void refineTitle(request, model, sessions, emit, signal)
   }
 
@@ -191,12 +210,15 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
       data: {
         content: initialBlocks,
         // 插话接续成的一轮：日志里同样标出来，重开会话时气泡上还看得到「插话」
-        ...(options.delivery?.mode === 'steer' ? { steering: true as const } : {})
+        ...(options.delivery?.mode === 'steer' ? { steering: true as const } : {}),
+        ...(options.notice === true ? { notice: true as const } : {})
       }
     }
   ])
   // 送达通知放在落盘之后：界面收到的每一条插话，日志里都已经有对应的一条用户消息
-  if (options.delivery !== undefined) {
+  if (options.notice === true) {
+    emit({ type: 'notice', text: textOf(initialBlocks) })
+  } else if (options.delivery !== undefined) {
     emitDelivery(options.delivery.requestId, options.delivery.mode, initialBlocks, emit)
   }
   // 本轮已经保存过基线的文件：同一文件改多次只记录第一次改动前的内容
@@ -255,6 +277,9 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
         questions,
         registry,
         request,
+        model,
+        modelConfigId: request.modelConfigId,
+        mcpServers: options.mcpServers ?? [],
         sessions,
         changes,
         recordedChanges,
@@ -265,7 +290,10 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
         supportsVision,
         guard,
         stepImages: [],
-        skills
+        skills,
+        ...(options.onSubagentSettled === undefined
+          ? {}
+          : { onSubagentSettled: options.onSubagentSettled })
       }
 
       const pending = new Map<number, PendingCall>()
@@ -363,7 +391,7 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
         }
         // 没有工具调用时本轮通常就结束了；但如果用户刚插了话，必须再走一步把这段话送进模型，
         // 否则它会一直压到轮末才被当成下一轮的输入。
-        if (toolCalls.length === 0 && !inbox.hasSteers) {
+        if (toolCalls.length === 0 && !inbox.hasSteers && !inbox.hasNotices) {
           break
         }
       } catch (error) {
@@ -424,7 +452,8 @@ async function initialMessages(
   supportsVision: boolean,
   memory: MemoryPromptContext,
   skills: readonly SkillRecord[],
-  invoked: readonly SkillRecord[]
+  invoked: readonly SkillRecord[],
+  delegation?: DelegationPromptContext
 ): Promise<ChatMessage[]> {
   // 文本模型不回放历史图片：它们本来就看不了，发过去只会被网关拒绝
   const loadImage = supportsVision ? readToolImageDataUrl : undefined
@@ -437,7 +466,8 @@ async function initialMessages(
       mcpServers,
       { vision: supportsVision },
       memory,
-      skills
+      skills,
+      delegation
     )
   }
   // /名字 点名的技能：正文插在用户消息之前，与 skill 工具加载到的内容同源
@@ -475,6 +505,7 @@ async function toUserMessage(
  * 把收件箱里的插话并进当前对话。
  * 送达顺序与入队顺序一致：先写入日志，再通知界面，最后追加到下一条模型请求。
  * 插话里写 `/名字` 与正式消息同一套口径：正文随这条插话一起进请求，不落盘。
+ * 后台通知（子智能体结算）同样在这里并入：它不是用户消息，展示为提示卡片。
  * @param options 收件箱、正在拼装的请求消息与落盘所需的会话信息
  */
 async function claimSteers(options: {
@@ -489,6 +520,14 @@ async function claimSteers(options: {
   skills: readonly SkillRecord[]
 }): Promise<void> {
   const { inbox, messages, sessions, cwd, sessionId, emit, loadImage, skills } = options
+  const notices = inbox.claimNotices()
+  for (const notice of notices) {
+    messages.push(await toUserMessage(notice.content, loadImage))
+    await sessions.record(cwd, sessionId, [
+      { type: 'user/message', data: { content: [...notice.content], notice: true } }
+    ])
+    emit({ type: 'notice', text: textOf(notice.content) })
+  }
   if (!inbox.hasSteers) {
     return
   }
@@ -597,6 +636,12 @@ interface CallContext {
   questions: QuestionBroker
   registry: ToolRegistry
   request: AiSendRequest
+  /** 本轮模型连接：子智能体沿用同一份模型配置 */
+  model: OpenAiConfig
+  /** 本轮模型配置主键：写进子会话的 turn/start，用量面板才能按同一口径展示 */
+  modelConfigId: number
+  /** 当前已连接的 MCP 服务端：子智能体的系统提示要与它的工具清单一致 */
+  mcpServers: readonly McpPromptServer[]
   sessions: SessionStore
   changes: ChangeSnapshotStore
   /** 本轮已保存基线的文件路径：每个文件只记第一次改动前的内容 */
@@ -613,6 +658,8 @@ interface CallContext {
   stepImages: ToolImageRef[]
   /** 本轮可用的技能：进 ToolContext，供 skill 工具按名字取用 */
   skills: readonly SkillRecord[]
+  /** 后台子智能体结算通知出口：转交给 subagent 工具 */
+  onSubagentSettled?: (settlement: SubagentSettlement) => void
 }
 
 /**
@@ -644,7 +691,15 @@ async function executeCall(
     observation,
     signal,
     supportsVision: context.supportsVision,
-    skills: context.skills
+    skills: context.skills,
+    model: context.model,
+    modelConfigId: context.modelConfigId,
+    mcpServers: context.mcpServers,
+    // 子智能体的文件改动发生在另一次 runTurn 里，由这里转交给界面
+    notifyFilesChanged: (paths) => context.emit({ type: 'file-changed', paths: [...paths] }),
+    ...(context.onSubagentSettled === undefined
+      ? {}
+      : { onSubagentSettled: context.onSubagentSettled })
   })
   await writeToolResult(call, result, messages, context)
 

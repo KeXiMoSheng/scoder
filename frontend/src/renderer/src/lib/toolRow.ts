@@ -162,6 +162,12 @@ export const TOOL_ROW_DEFINITIONS: Record<string, ToolRowDefinition> = {
   browser_close: {
     variant: 'browser',
     title: '关闭浏览器'
+  },
+  // 委派一次子智能体：摘要用任务名称，展开后是子智能体的最终答复
+  subagent: {
+    variant: 'others',
+    title: '子智能体',
+    summaryKeys: ['description']
   }
 }
 

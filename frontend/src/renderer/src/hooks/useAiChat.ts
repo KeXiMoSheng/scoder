@@ -593,6 +593,19 @@ function applyEvent(
       ])
       break
     }
+    case 'notice': {
+      // 后台子智能体结算等通知：非用户输入，作为提示卡片追加在当前位置
+      setMessages((previous) => [
+        ...previous,
+        {
+          kind: 'notice',
+          id: nextLiveId('notice'),
+          time: Date.now(),
+          text: event.text
+        }
+      ])
+      break
+    }
     case 'turn-end': {
       setRunning(false)
       // 本轮改动清单收尾：移除进行中的条目，把最终结果放到消息末尾

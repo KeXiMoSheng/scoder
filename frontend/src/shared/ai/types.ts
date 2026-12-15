@@ -391,6 +391,11 @@ export type AiEvent =
       attachments: AiAttachmentView[]
     }
   /**
+   * 一条后台任务通知（如子智能体结算）已经写进会话日志并作为用户角色消息进入对话。
+   * 不是用户敲的输入，界面按提示卡片展示。
+   */
+  | { type: 'notice'; text: string }
+  /**
    * 尚未送达的插话被丢弃：本轮被中止、出错或结束后没有再接续。
    * 文本随事件带回，界面把它们还给输入框，避免用户敲的字无声消失。
    */
@@ -472,6 +477,10 @@ export type AiMessageView =
        */
       steering?: true
     }
+  /**
+   * 后台任务通知：非用户输入，以提示卡片展示；模型按用户角色消息读取。
+   */
+  | { kind: 'notice'; id: string; time: number; text: string }
   /**
    * 一段思考过程（reasoning）：模型在给出回答或调用工具前流出的推理内容。
    * 展示上与助手正文分开（默认收起），但同属一步输出，历史重放时按原顺序排在正文之前。

@@ -17,6 +17,7 @@ export default defineConfig(
       '**/.image-smoke',
       '**/.question-smoke',
       '**/.compaction-smoke',
+      '**/.subagent-smoke',
       '**/.browser-smoke',
       '**/.memory-smoke',
       '**/.terminal-smoke',
