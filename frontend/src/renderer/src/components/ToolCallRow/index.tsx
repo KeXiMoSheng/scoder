@@ -97,7 +97,7 @@ export default function ToolCallRow({
   }
 
   return (
-    <div className="group mb-0.5" data-tool-state={model.state}>
+    <div className="group/tool mb-0.5" data-tool-state={model.state}>
       <div
         role={expandable ? 'button' : undefined}
         tabIndex={expandable ? 0 : undefined}
@@ -116,9 +116,9 @@ export default function ToolCallRow({
             <ChevronDown className="size-3.5" />
           ) : (
             <>
-              <Icon className={cn('size-3.5', expandable && 'group-hover:opacity-0')} />
+              <Icon className={cn('size-3.5', expandable && 'group-hover/tool:opacity-0')} />
               {expandable ? (
-                <ChevronRight className="absolute size-3.5 opacity-0 group-hover:opacity-100" />
+                <ChevronRight className="absolute size-3.5 opacity-0 group-hover/tool:opacity-100" />
               ) : null}
             </>
           )}

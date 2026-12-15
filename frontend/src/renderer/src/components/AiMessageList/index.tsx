@@ -4,6 +4,7 @@ import { attachmentKey } from '@shared/ai/attachments'
 import type { AiAttachmentView, AiMessageView, ToolFileChange } from '@shared/ai/types'
 import AiCompactionCard from '../AiCompactionCard'
 import AiQuestionCard from '../AiQuestionCard'
+import AiWorkGroupRow from '../AiWorkGroupRow'
 import FileRow from '../FileRow'
 import GitStatusBadge from '../GitStatusBadge'
 import MarkdownPreview from '../MarkdownPreview'
@@ -11,6 +12,7 @@ import ReasoningRow from '../ReasoningRow'
 import TodoPlan from '../TodoPlan'
 import ToolCallRow from '../ToolCallRow'
 import { attachmentLineLabel } from '../../lib/aiAttachment'
+import { buildAiRenderEntries, type AiRenderEntry } from '../../lib/aiWorkGroups'
 import { basename } from '../../lib/filePath'
 import { GIT_STATUS_TEXT_CLASS, statusFromChangeCode } from '../../lib/gitStatus'
 import type { AiMessageListProps } from './types'
@@ -72,22 +74,102 @@ export default function AiMessageList({
   const latestUserId = messages.findLast((message) => message.kind === 'user')?.id
   const latestTurnFooterId = messages.findLast((message) => message.kind === 'turn-footer')?.id
 
-  // 按消息块分组：每条用户消息单独成组，其余连续条目（思考/工具/回复/改动/页脚）合成一组，
+  // 已完成的 AI 工作段可以整体收起；正在生成的工作段保持逐条展示
+  const entries = buildAiRenderEntries(messages, running)
+
+  // 按消息块分组：每条用户消息单独成组，其余连续条目（工作过程/回复/改动/页脚）合成一组，
   // 这样鼠标移入历史回复块时，该轮的复制按钮与时间才显现
-  const groups: AiMessageView[][] = []
-  for (const message of messages) {
+  const groups: AiRenderEntry[][] = []
+  for (const entry of entries) {
     const previous = groups[groups.length - 1]
     const previousLast = previous?.[previous.length - 1]
+    const entryMessage = entry.type === 'message' ? entry.message : null
+    const previousLastMessage = previousLast?.type === 'message' ? previousLast.message : null
     if (
       previous === undefined ||
-      message.kind === 'user' ||
-      previousLast?.kind === 'user' ||
-      previousLast?.kind === 'turn-footer'
+      entryMessage?.kind === 'user' ||
+      previousLastMessage?.kind === 'user' ||
+      previousLastMessage?.kind === 'turn-footer'
     ) {
-      groups.push([message])
+      groups.push([entry])
     } else {
-      previous.push(message)
+      previous.push(entry)
     }
+  }
+
+  const renderMessage = (message: AiMessageView): React.JSX.Element | null => {
+    switch (message.kind) {
+      case 'user':
+        return (
+          <UserBubble
+            key={message.id}
+            text={message.text}
+            time={message.time}
+            attachments={message.attachments}
+            latest={pendingSteers.length === 0 && message.id === latestUserId}
+            onOpenFile={onOpenFile}
+          />
+        )
+      case 'assistant':
+        return (
+          <AssistantMessage
+            key={message.id}
+            text={message.text}
+            interrupted={message.interrupted}
+            cwd={cwd}
+            onOpenFile={onOpenFile}
+          />
+        )
+      case 'reasoning':
+        // 思考过程：与工具行同款的一行摘要，点击展开模型当时的完整推理
+        return <ReasoningRow key={message.id} message={message} />
+      case 'tool':
+        // 询问用户：卡片本身就是交互界面，由 AiQuestionCard 接管；回答后同一张卡回放答案
+        if (message.card?.kind === 'question' && (message.card.questions?.length ?? 0) > 0) {
+          return (
+            <AiQuestionCard
+              key={message.id}
+              message={message}
+              active={running}
+              onAnswer={(answers) => onAnswerQuestion(message.callId, answers)}
+            />
+          )
+        }
+        // 任务清单换成 Trace 展示；没有清单快照（参数非法 / 失败）时仍走通用工具行
+        return message.card?.kind === 'todo' && (message.card.todos?.length ?? 0) > 0 ? (
+          <TodoPlan
+            // key 带上「是否最新」：新的快照出现时，上一份会重挂载为收起状态
+            key={`${message.id}:${message.id === latestPlanId ? 'latest' : 'history'}`}
+            message={message}
+            defaultExpanded={message.id === latestPlanId}
+          />
+        ) : (
+          <ToolCallRow key={message.id} message={message} cwd={cwd} onOpenFile={onOpenFile} />
+        )
+      case 'changes':
+        return <ChangesSummary key={message.id} files={message.files} onOpenFile={onOpenFile} />
+      case 'turn-footer':
+        return (
+          <TurnFooter
+            key={message.id}
+            time={message.time}
+            text={message.text}
+            latest={message.id === latestTurnFooterId}
+          />
+        )
+      case 'compaction':
+        return (
+          <AiCompactionCard
+            key={message.id}
+            trigger={message.trigger}
+            summary={message.summary}
+            shadowedMessages={message.shadowedMessages}
+            cwd={cwd}
+            onOpenFile={onOpenFile}
+          />
+        )
+    }
+    return null
   }
 
   return (
@@ -99,90 +181,19 @@ export default function AiMessageList({
       aria-live="polite"
     >
       {groups.map((group) => (
-        <div key={group[0].id} className="group">
-          {group.map((message) => {
-            switch (message.kind) {
-              case 'user':
-                return (
-                  <UserBubble
-                    key={message.id}
-                    text={message.text}
-                    time={message.time}
-                    attachments={message.attachments}
-                    latest={pendingSteers.length === 0 && message.id === latestUserId}
-                    onOpenFile={onOpenFile}
-                  />
-                )
-              case 'assistant':
-                return (
-                  <AssistantMessage
-                    key={message.id}
-                    text={message.text}
-                    interrupted={message.interrupted}
-                    cwd={cwd}
-                    onOpenFile={onOpenFile}
-                  />
-                )
-              case 'reasoning':
-                // 思考过程：与工具行同款的一行摘要，点击展开模型当时的完整推理
-                return <ReasoningRow key={message.id} message={message} />
-              case 'tool':
-                // 询问用户：卡片本身就是交互界面，由 AiQuestionCard 接管；回答后同一张卡回放答案
-                if (
-                  message.card?.kind === 'question' &&
-                  (message.card.questions?.length ?? 0) > 0
-                ) {
-                  return (
-                    <AiQuestionCard
-                      key={message.id}
-                      message={message}
-                      active={running}
-                      onAnswer={(answers) => onAnswerQuestion(message.callId, answers)}
-                    />
-                  )
-                }
-                // 任务清单换成 Trace 展示；没有清单快照（参数非法 / 失败）时仍走通用工具行
-                return message.card?.kind === 'todo' && (message.card.todos?.length ?? 0) > 0 ? (
-                  <TodoPlan
-                    // key 带上「是否最新」：新的快照出现时，上一份会重挂载为收起状态
-                    key={`${message.id}:${message.id === latestPlanId ? 'latest' : 'history'}`}
-                    message={message}
-                    defaultExpanded={message.id === latestPlanId}
-                  />
-                ) : (
-                  <ToolCallRow
-                    key={message.id}
-                    message={message}
-                    cwd={cwd}
-                    onOpenFile={onOpenFile}
-                  />
-                )
-              case 'changes':
-                return (
-                  <ChangesSummary key={message.id} files={message.files} onOpenFile={onOpenFile} />
-                )
-              case 'turn-footer':
-                return (
-                  <TurnFooter
-                    key={message.id}
-                    time={message.time}
-                    text={message.text}
-                    latest={message.id === latestTurnFooterId}
-                  />
-                )
-              case 'compaction':
-                return (
-                  <AiCompactionCard
-                    key={message.id}
-                    trigger={message.trigger}
-                    summary={message.summary}
-                    shadowedMessages={message.shadowedMessages}
-                    cwd={cwd}
-                    onOpenFile={onOpenFile}
-                  />
-                )
+        <div
+          key={group[0].type === 'message' ? group[0].message.id : group[0].id}
+          className="group/turn"
+        >
+          {group.map((entry) => {
+            if (entry.type === 'work-group') {
+              return (
+                <AiWorkGroupRow key={entry.id} count={entry.count}>
+                  {entry.messages.map((message) => renderMessage(message))}
+                </AiWorkGroupRow>
+              )
             }
-            return null
+            return renderMessage(entry.message)
           })}
         </div>
       ))}
@@ -194,7 +205,7 @@ export default function AiMessageList({
       ) : null}
       {/* 与 DSH 一致：插话先以普通用户气泡排在对话末尾，送达后原地变成正式消息 */}
       {pendingSteers.map((item, index) => (
-        <div key={`pending-${item.requestId}`} className="group">
+        <div key={`pending-${item.requestId}`}>
           <UserBubble
             text={item.text}
             time={item.time}
@@ -266,7 +277,7 @@ function UserBubble({
   }
 
   return (
-    <div className="group mb-3 flex justify-end">
+    <div className="group/user mb-3 flex justify-end">
       <div className="flex max-w-[85%] min-w-0 flex-col items-end">
         <div
           className={`max-w-full rounded-md border border-line bg-elevated px-2.5 py-1.5${pending ? ' opacity-70' : ''}`}
@@ -330,7 +341,7 @@ function UserBubble({
         {/* 与气泡同宽并右对齐：气泡靠右不被挤偏，页脚也不会超出面板宽度 */}
         <div
           className={`mt-1 flex max-w-full flex-wrap items-center justify-between gap-2 self-stretch px-1 transition-opacity${
-            latest === true ? '' : ' opacity-0 group-hover:opacity-100'
+            latest === true ? '' : ' opacity-0 group-hover/user:opacity-100'
           }`}
         >
           <span className="shrink-0 font-mono text-[10px] whitespace-nowrap text-dim/80">
@@ -495,7 +506,7 @@ function TurnFooter({
   return (
     <div
       className={`mb-3 flex items-center gap-2 px-1 text-[11px] text-dim transition-opacity${
-        latest === true ? '' : ' opacity-0 group-hover:opacity-100'
+        latest === true ? '' : ' opacity-0 group-hover/turn:opacity-100'
       }`}
     >
       {text.length > 0 ? (

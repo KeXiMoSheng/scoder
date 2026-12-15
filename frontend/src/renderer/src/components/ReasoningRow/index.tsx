@@ -45,7 +45,7 @@ export default function ReasoningRow({ message }: ReasoningRowProps): React.JSX.
   }
 
   return (
-    <div className="group mb-0.5" data-reasoning-state={streaming ? 'running' : 'ok'}>
+    <div className="group/reasoning mb-0.5" data-reasoning-state={streaming ? 'running' : 'ok'}>
       <div
         role="button"
         tabIndex={0}
@@ -64,8 +64,8 @@ export default function ReasoningRow({ message }: ReasoningRowProps): React.JSX.
             <ChevronDown className="size-3.5" />
           ) : (
             <>
-              <Sparkles className="size-3.5 group-hover:opacity-0" />
-              <ChevronRight className="absolute size-3.5 opacity-0 group-hover:opacity-100" />
+              <Sparkles className="size-3.5 group-hover/reasoning:opacity-0" />
+              <ChevronRight className="absolute size-3.5 opacity-0 group-hover/reasoning:opacity-100" />
             </>
           )}
         </span>
