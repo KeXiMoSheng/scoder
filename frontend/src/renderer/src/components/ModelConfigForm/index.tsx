@@ -14,9 +14,17 @@ import {
 import { extractErrorMessage } from '../../lib/errorMessage'
 import { Button } from '../ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card'
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '../ui/field'
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel
+} from '../ui/field'
 import { Input } from '../ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select'
+import { Switch } from '../ui/switch'
 import type { ChangeEvent, FormEvent } from 'react'
 import type { ModelConfigInput } from '@shared/model-config/types'
 import type { ModelConfigFormProps } from './types'
@@ -37,7 +45,9 @@ export default function ModelConfigForm({
     modelName: initial?.modelName ?? '',
     apiKey: initial?.apiKey ?? '',
     contextWindow: initial?.contextWindow ?? pickContextWindow(initialContextOptions),
-    reasoningEffort: initial?.reasoningEffort ?? pickReasoningEffort(initialEffortOptions)
+    reasoningEffort: initial?.reasoningEffort ?? pickReasoningEffort(initialEffortOptions),
+    // 新建默认关闭，与模型选择器里的调用设置保持同一口径
+    teamEnabled: initial?.teamEnabled ?? false
   }))
   // 两组档位输入框：英文逗号分隔，保存时写回 model_configs
   const [contextWindowsText, setContextWindowsText] = useState(() =>
@@ -75,6 +85,11 @@ export default function ModelConfigForm({
   const updateReasoningEffort = useCallback((value: string): void => {
     setError(null)
     setForm((prev) => ({ ...prev, reasoningEffort: value }))
+  }, [])
+
+  const updateTeamEnabled = useCallback((checked: boolean): void => {
+    setError(null)
+    setForm((prev) => ({ ...prev, teamEnabled: checked }))
   }, [])
 
   const updateContextWindowsText = (value: string): void => {
@@ -291,6 +306,20 @@ export default function ModelConfigForm({
                 <FieldDescription>
                   作为 reasoning_effort 随 OpenAI 兼容请求发送；不支持的供应商会自动省略该参数。
                 </FieldDescription>
+              </Field>
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel htmlFor="model-team-enabled">智能体团队协作</FieldLabel>
+                  <FieldDescription>
+                    开启后模型才能创建并操作子智能体；关闭时不下发 subagent
+                    工具，运行期也拒绝委派调用。
+                  </FieldDescription>
+                </FieldContent>
+                <Switch
+                  id="model-team-enabled"
+                  checked={form.teamEnabled ?? false}
+                  onCheckedChange={updateTeamEnabled}
+                />
               </Field>
               {error ? <FieldError>{error}</FieldError> : null}
               <Field orientation="horizontal" className="justify-end">
