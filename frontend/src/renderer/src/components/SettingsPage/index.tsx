@@ -73,7 +73,9 @@ export default function SettingsPage({
             返回工作区
           </Button>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto p-6">
+        {/* relative 不可省略：Radix Select 会在表单内放一个绝对定位的隐藏原生 select，
+            滚动容器未定位时它的包含块会上移到 SidebarInset，逃出滚动区把整个应用撑高 */}
+        <div className="relative min-h-0 flex-1 overflow-y-auto p-6">
           {section === 'models' ? <ModelSettings onOpenImport={openImport} /> : null}
           {section === 'import' ? <ModelImport onOpenModels={openModels} /> : null}
           {section === 'ai' ? <AiSettings /> : null}
