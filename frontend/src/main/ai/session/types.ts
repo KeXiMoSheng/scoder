@@ -10,6 +10,7 @@ import type {
   AiSubagentStatus,
   AiTokenUsage,
   AiTurnEndReason,
+  SubagentFileChange,
   ToolCardView
 } from '../../../shared/ai/types'
 import type { ToolImageRef } from '../images/types'
@@ -99,7 +100,11 @@ export interface SessionEventMap {
   'subagent/settled': {
     childSessionId: string
     status: Exclude<AiSubagentStatus, 'running'>
-    files?: string[]
+    /**
+     * 子智能体改过的文件：带上首次改动轮次，主会话重放时生成改动清单，
+     * 点击按子会话 id + 轮次打开基线 diff。
+     */
+    changes?: SubagentFileChange[]
   }
   /** 一次模型调用开始 */
   'step/start': { turn: number; step: number }

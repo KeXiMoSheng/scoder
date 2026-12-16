@@ -10,6 +10,6 @@ export interface SessionChangesPanelProps {
   sessionId: string | null
   /** 审查进度变更信号：变化时重新拉取 reviews.json */
   reviewsVersion: number
-  /** 点击文件行：打开该文件在本会话最早一轮的 diff 审查 */
-  onOpenChange: (path: string, turn: number) => void
+  /** 点击文件行：打开该文件最早一轮的 diff 审查；sessionId 缺省表示当前会话 */
+  onOpenChange: (path: string, turn: number, sessionId?: string) => void
 }

@@ -76,6 +76,26 @@ export type ToolFileChange = {
 }
 
 /**
+ * 子智能体改过的文件及其在子会话里的首次改动轮次。
+ * 主会话的变更文件面板据此展示子智能体的改动，点击时按子会话 id + 轮次取回基线。
+ */
+export type SubagentFileChange = ToolFileChange & {
+  /** 子会话里第一次改动该文件的轮次 */
+  turn: number
+}
+
+/**
+ * 改动清单里的文件条目：子智能体改动会附带来源会话与轮次，
+ * 同一个汇总清单因此可以同时容纳多个子智能体的文件。
+ */
+export type SourcedFileChange = ToolFileChange & {
+  /** 来源子会话 id；缺省表示当前会话 */
+  sessionId?: string
+  /** 来源会话里第一次改动该文件的轮次；缺省使用清单条目的 turn */
+  turn?: number
+}
+
+/**
  * 本轮某个文件的改动基线：第一次被 AI 写入/编辑之前的文件内容。
  * 由主进程在首次改动时落盘为快照（不写进会话日志，避免整份文件撑大 jsonl），
  * 点击对话里的改动文件时按 会话 + 轮次 + 路径 取回，交给 Monaco 做行内 diff。
@@ -551,7 +571,12 @@ export type AiMessageView =
       time: number
       /** 所属轮次：点击文件时据此取回本轮基线；旧日志可能缺省 */
       turn?: number
-      files: ToolFileChange[]
+      /**
+       * 由多个子智能体改动汇总而成：主对话只显示一张清单，不按子会话拆成多轮。
+       * 每个文件的来源会话与轮次在 files 里单独携带。
+       */
+      origin?: 'subagent'
+      files: SourcedFileChange[]
     }
 
 /**
@@ -590,8 +615,8 @@ export interface AiSubagentInfo {
   startedAt: number
   /** 结算时间（Unix 毫秒）；运行中缺省 */
   endedAt?: number
-  /** 子智能体改过的文件（相对工作区根，未审查）；没有则缺省 */
-  files?: string[]
+  /** 子智能体改过的文件与统计（含首次改动轮次）；没有则缺省 */
+  changes?: SubagentFileChange[]
 }
 
 /** 打开会话时载入的内容：磁盘历史 + 执行状态 + 按日志重放出的上下文用量 */

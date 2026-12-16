@@ -152,7 +152,9 @@ function toSubagentInfo(record: SubagentRecord): AiSubagentInfo {
     status: record.status,
     startedAt: record.startedAt,
     ...(record.endedAt === undefined ? {} : { endedAt: record.endedAt }),
-    ...(record.files.length > 0 ? { files: [...record.files] } : {})
+    ...(record.changes.length > 0
+      ? { changes: record.changes.map((change) => ({ ...change })) }
+      : {})
   }
 }
 
@@ -180,7 +182,9 @@ function subagentsFromEvents(events: readonly SessionEvent[]): AiSubagentInfo[] 
         ...previous,
         status: data.status,
         endedAt: event.time,
-        ...(data.files !== undefined && data.files.length > 0 ? { files: [...data.files] } : {})
+        ...(data.changes !== undefined && data.changes.length > 0
+          ? { changes: data.changes.map((change) => ({ ...change })) }
+          : {})
       })
     }
   }
@@ -425,7 +429,9 @@ export function registerAiHandlers(): void {
           data: {
             childSessionId: record.childSessionId,
             status,
-            ...(record.files.length > 0 ? { files: [...record.files] } : {})
+            ...(record.changes.length > 0
+              ? { changes: record.changes.map((change) => ({ ...change })) }
+              : {})
           }
         }
       ])

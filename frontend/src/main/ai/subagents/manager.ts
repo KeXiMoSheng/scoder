@@ -8,7 +8,12 @@
  * - 结算回调由主进程 AI 服务注入：父级还在执行就插进下一步，空闲就唤醒新一轮。
  */
 import type { AiRuntimeSettings } from '../../../shared/ai/settings'
-import type { AiEvent, AiSubagentStatus, AiTurnEndReason } from '../../../shared/ai/types'
+import type {
+  AiEvent,
+  AiSubagentStatus,
+  AiTurnEndReason,
+  SubagentFileChange
+} from '../../../shared/ai/types'
 import type { ChangeSnapshotStore } from '../changes/snapshots'
 import type { RunTurnOptions } from '../loop/agentLoop'
 import type { SessionStore } from '../session/store'
@@ -45,7 +50,8 @@ export interface SubagentRecord {
   readonly startedAt: number
   status: AiSubagentStatus
   endedAt?: number
-  files: string[]
+  /** 子智能体改过的文件与统计（含子会话里首次改动的轮次） */
+  changes: SubagentFileChange[]
 }
 
 /** 子智能体管理器向外发布的事件：启动、结算与子会话实时事件 */
@@ -172,7 +178,7 @@ export class SubagentManager {
       depth: prepared.childDepth,
       startedAt: Date.now(),
       status: 'running',
-      files: []
+      changes: []
     }
     const rootRecords = this.records.get(root) ?? new Map<string, SubagentRecord>()
     rootRecords.set(record.childSessionId, record)
@@ -209,12 +215,12 @@ export class SubagentManager {
     }
     const settle = (
       status: Exclude<AiSubagentStatus, 'running'>,
-      files: readonly string[],
+      changes: readonly SubagentFileChange[],
       settlement: SubagentSettlement
     ): void => {
       record.status = status
       record.endedAt = Date.now()
-      record.files = [...files]
+      record.changes = [...changes]
       this.publish({ type: 'settled', record })
       if (parentSignal.aborted) {
         return
@@ -225,7 +231,7 @@ export class SubagentManager {
     void executeSubagentTask(task, parent, deps, prepared).then(
       (outcome) => {
         this.finish(root, run)
-        settle('completed', outcome.files, {
+        settle('completed', outcome.changes, {
           name,
           description: task.description,
           childSessionId: outcome.sessionId,

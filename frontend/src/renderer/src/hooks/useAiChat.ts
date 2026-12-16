@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { mergeFileChange } from '@shared/ai/changes'
+import { mergeChangeFiles, mergeFileChange } from '@shared/ai/changes'
 import type {
   AiAttachment,
   AiCompactionResult,
@@ -21,6 +21,42 @@ let liveId = 0
 function nextLiveId(prefix: string): string {
   liveId += 1
   return `live-${prefix}-${liveId}`
+}
+
+/**
+ * 把子智能体的改动并进主对话里唯一的那张子智能体改动清单：
+ * 多个子智能体只显示一张汇总，文件的来源会话与首次改动轮次随文件保存，
+ * 变更文件面板点击时仍按对应子会话的基线打开 diff。
+ */
+function mergeSubagentChanges(
+  previous: AiMessageView[],
+  subagent: AiSubagentInfo
+): AiMessageView[] {
+  const changes = subagent.changes
+  if (changes === undefined || changes.length === 0) {
+    return previous
+  }
+  const files = changes.map((change) => ({ ...change, sessionId: subagent.sessionId }))
+  const index = previous.findLastIndex(
+    (view) => view.kind === 'changes' && view.origin === 'subagent'
+  )
+  if (index === -1) {
+    return [
+      ...previous,
+      {
+        kind: 'changes',
+        id: nextLiveId('changes'),
+        time: Date.now(),
+        origin: 'subagent',
+        files
+      }
+    ]
+  }
+  return previous.map((view, itemIndex) =>
+    itemIndex === index && view.kind === 'changes'
+      ? { ...view, time: Date.now(), files: mergeChangeFiles(view.files, files) }
+      : view
+  )
 }
 
 /** 界面里一条尚未送达的消息：排队行或待送达气泡 */
@@ -268,6 +304,9 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
               : previous.map((item, itemIndex) => (itemIndex === index ? info : item))
           return next.sort((left, right) => left.startedAt - right.startedAt)
         })
+        if (event.type === 'subagent-settled') {
+          setMessages((previous) => mergeSubagentChanges(previous, info))
+        }
         return
       }
       // 待发消息是跨轮次的状态：送达与丢弃都不进消息事件的状态机，单独收掉排队行

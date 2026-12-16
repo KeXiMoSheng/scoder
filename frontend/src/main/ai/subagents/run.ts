@@ -8,7 +8,9 @@
  * 换来的是「一条后台委派 + 一份独立会话日志」的完整闭环，深度、取消、工具边界都可验证。
  */
 import type { MemoryPromptContext } from '../prompt'
+import { mergeFileChange } from '../../../shared/ai/changes'
 import type { AiEvent, AiSendRequest, AiTurnEndReason } from '../../../shared/ai/types'
+import type { SubagentFileChange } from '../../../shared/ai/types'
 import type { AiRuntimeSettings } from '../../../shared/ai/settings'
 import type { McpPromptServer } from '../../../shared/mcp/types'
 import type { ChangeSnapshotStore } from '../changes/snapshots'
@@ -70,6 +72,8 @@ export interface SubagentOutcome {
   readonly text: string
   /** 它改动过的文件（相对工作区根，未审查） */
   readonly files: readonly string[]
+  /** 改动文件与统计（含子会话里首次改动的轮次），供主会话变更面板展示与打开 diff */
+  readonly changes: readonly SubagentFileChange[]
 }
 
 /** 启动前同步确定的位置、子会话 id 与能力：让异步委派能立即返回激活信息 */
@@ -189,7 +193,8 @@ export async function executeSubagentTask(
     sessionId: childSessionId,
     depth: childDepth,
     text,
-    files: [...collector.files]
+    files: [...collector.files],
+    changes: collector.changes
   }
 }
 
@@ -215,13 +220,15 @@ export async function runSubagentTask(
  * 子智能体事件收集器：只留下父级需要的事实。
  * - 文本增量按步累积，最后一步有文字就用它，否则退回上一段有文字的答复；
  * - error 事件记下最后一条，作为工具失败的说明；
- * - file-changed 转发给界面，同时收集改动文件清单。
+ * - file-changed 转发给界面，同时收集改动文件清单；
+ * - tool-result 卡片里的 change 汇总成带行数与首次轮次的文件改动。
  */
 class SubagentEventCollector {
   private current = ''
   private previous = ''
   private error: string | undefined
   readonly files = new Set<string>()
+  private readonly changesByPath = new Map<string, SubagentFileChange>()
 
   constructor(
     private readonly notifyFilesChanged?: (paths: readonly string[]) => void,
@@ -251,6 +258,18 @@ class SubagentEventCollector {
         }
         this.notifyFilesChanged?.(event.paths)
         break
+      case 'tool-result': {
+        const change = event.card?.change
+        if (change === undefined) {
+          break
+        }
+        const previous = this.changesByPath.get(change.path)
+        this.changesByPath.set(change.path, {
+          ...mergeFileChange(previous, change),
+          turn: previous?.turn ?? event.turn
+        })
+        break
+      }
       default:
         // 其余事件（思考、工具卡片、用量）属于子会话自己的展示，不进入父级对话
         break
@@ -265,5 +284,10 @@ class SubagentEventCollector {
   /** 子级失败时的最后一条错误说明 */
   get lastError(): string | undefined {
     return this.error
+  }
+
+  /** 子智能体改过的文件与统计；同一文件跨轮累计行数，轮次取首次改动 */
+  get changes(): SubagentFileChange[] {
+    return [...this.changesByPath.values()]
   }
 }

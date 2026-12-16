@@ -20,6 +20,7 @@ import { PendingInbox } from '../src/main/ai/loop/inbox'
 import { buildSystemPrompt, DEFAULT_MEMORY_CONTEXT } from '../src/main/ai/prompt'
 import { QuestionBroker } from '../src/main/ai/questions/broker'
 import { SessionStore } from '../src/main/ai/session/store'
+import { toMessageViews } from '../src/main/ai/session/view'
 import { createChildRegistry } from '../src/main/ai/subagents/childTools'
 import { SubagentManager, type SubagentManagerEvent } from '../src/main/ai/subagents/manager'
 import { settlementNoticeText, type SubagentSettlement } from '../src/main/ai/subagents/notice'
@@ -448,6 +449,32 @@ async function checkFailureModes(): Promise<void> {
         ...base,
         runTurn: async (options) => {
           options.emit({ type: 'file-changed', paths: ['src/a.ts', 'src/b.ts'] })
+          options.emit({
+            type: 'tool-result',
+            callId: 'call-a1',
+            ok: true,
+            text: '改了 a.ts',
+            turn: 1,
+            card: {
+              kind: 'diff',
+              title: '编辑 src/a.ts',
+              path: 'src/a.ts',
+              change: { path: 'src/a.ts', added: 3, removed: 1, status: 'M' }
+            }
+          })
+          options.emit({
+            type: 'tool-result',
+            callId: 'call-a2',
+            ok: true,
+            text: '再改 a.ts',
+            turn: 2,
+            card: {
+              kind: 'diff',
+              title: '编辑 src/a.ts',
+              path: 'src/a.ts',
+              change: { path: 'src/a.ts', added: 2, removed: 0, status: 'M' }
+            }
+          })
           options.emit({ type: 'text-delta', text: '改好了' })
           return 'done'
         }
@@ -455,8 +482,51 @@ async function checkFailureModes(): Promise<void> {
     )
     assert(forwardedOutcome.files.join(',') === 'src/a.ts,src/b.ts', '子级改动文件随结果返回给父级')
     assert(
+      forwardedOutcome.changes.length === 1 &&
+        forwardedOutcome.changes[0]?.path === 'src/a.ts' &&
+        forwardedOutcome.changes[0]?.added === 5 &&
+        forwardedOutcome.changes[0]?.removed === 1 &&
+        forwardedOutcome.changes[0]?.turn === 1,
+      '子级改动带行数统计，同一文件跨轮累加并保留首次改动轮次'
+    )
+    assert(
       forwarded.some((event) => event.type === 'file-changed' && event.paths.length === 2),
       '子级文件变更转发给界面刷新'
+    )
+
+    const replayed = toMessageViews([
+      {
+        type: 'subagent/settled',
+        seq: 0,
+        time: 100,
+        data: {
+          childSessionId: 'sub-1',
+          status: 'completed',
+          changes: [{ path: 'src/a.ts', added: 5, removed: 1, status: 'M', turn: 1 }]
+        }
+      },
+      {
+        type: 'subagent/settled',
+        seq: 1,
+        time: 101,
+        data: {
+          childSessionId: 'sub-2',
+          status: 'completed',
+          changes: [{ path: 'src/b.ts', added: 1, removed: 0, status: 'A', turn: 2 }]
+        }
+      }
+    ])
+    assert(
+      replayed.length === 1 &&
+        replayed[0]?.kind === 'changes' &&
+        replayed[0].origin === 'subagent' &&
+        replayed[0].files.length === 2 &&
+        replayed[0].files[0]?.path === 'src/a.ts' &&
+        replayed[0].files[0]?.sessionId === 'sub-1' &&
+        replayed[0].files[0]?.turn === 1 &&
+        replayed[0].files[1]?.path === 'src/b.ts' &&
+        replayed[0].files[1]?.sessionId === 'sub-2',
+      '多个子智能体的结算在父会话汇总成一张带来源会话的改动清单'
     )
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -572,6 +642,19 @@ async function checkManagerBackground(): Promise<void> {
       runTurn: async (options: RunTurnOptions): Promise<AiTurnEndReason> => {
         started.push(options.request.sessionId)
         await gate.promise
+        options.emit({
+          type: 'tool-result',
+          callId: `call-${options.request.sessionId}`,
+          ok: true,
+          text: '写入 a.ts',
+          turn: 1,
+          card: {
+            kind: 'diff',
+            title: '写入 src/a.ts',
+            path: 'src/a.ts',
+            change: { path: 'src/a.ts', added: 1, removed: 0, status: 'A' }
+          }
+        })
         options.emit({ type: 'text-delta', text: '子任务核对完成' })
         return 'done'
       },
@@ -639,6 +722,14 @@ async function checkManagerBackground(): Promise<void> {
     assert(
       managerEvents.filter((event) => event.type === 'settled').length === 2,
       '每次结算都发布 settled 事件'
+    )
+    assert(
+      managerEvents.some(
+        (event) =>
+          event.type === 'settled' &&
+          event.record.changes.some((change) => change.path === 'src/a.ts' && change.status === 'A')
+      ),
+      '结算记录带上改动文件统计（主会话据此显示变更文件）'
     )
     assert(
       managerEvents.some(

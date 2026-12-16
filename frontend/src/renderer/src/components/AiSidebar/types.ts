@@ -20,8 +20,8 @@ export interface AiSidebarProps {
   onAttachmentsSent: () => void
   /** 点击附件打开对应文件；path 可能是绝对路径（待发送）或相对工作区根（历史消息） */
   onOpenFile: (path: string) => void
-  /** 点击底部变更文件面板里的文件：打开该文件在本会话最早一轮的 diff 审查 */
-  onOpenChange: (path: string, turn: number) => void
+  /** 点击底部变更文件面板里的文件：打开该文件最早一轮的 diff 审查；sessionId 缺省表示当前会话 */
+  onOpenChange: (path: string, turn: number, sessionId?: string) => void
   /** 审查进度变更信号：变化时底部面板重新读取文件状态 */
   reviewsVersion: number
 }

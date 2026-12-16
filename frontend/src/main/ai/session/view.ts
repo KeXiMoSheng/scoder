@@ -5,11 +5,12 @@
  * - store 关心“模型看到什么”，不包含展示卡片；
  * - 这里关心“用户看到什么”，文本与工具卡片分段，结果回填到对应调用上。
  */
-import { mergeFileChange } from '../../../shared/ai/changes'
+import { mergeChangeFiles, mergeFileChange } from '../../../shared/ai/changes'
 import { attachmentKey } from '../../../shared/ai/attachments'
 import type {
   AiAttachmentView,
   AiMessageView,
+  SourcedFileChange,
   ToolCardView,
   ToolFileChange
 } from '../../../shared/ai/types'
@@ -170,6 +171,39 @@ export function toMessageViews(
           turn: event.data.turn,
           text: assistantTextOfTurn(views, event.data.turn)
         })
+        break
+      }
+      case 'subagent/settled': {
+        const changes = event.data.changes
+        if (changes === undefined || changes.length === 0) {
+          break
+        }
+        // 多个子智能体的改动汇总成一张清单，文件各自携带来源会话与首次改动轮次
+        const files: SourcedFileChange[] = changes.map((change) => ({
+          ...change,
+          sessionId: event.data.childSessionId
+        }))
+        const existingIndex = views.findLastIndex(
+          (view) => view.kind === 'changes' && view.origin === 'subagent'
+        )
+        if (existingIndex === -1) {
+          views.push({
+            kind: 'changes',
+            id: `changes-${event.seq}`,
+            time: event.time,
+            origin: 'subagent',
+            files
+          })
+        } else {
+          const existing = views[existingIndex]
+          if (existing.kind === 'changes') {
+            views[existingIndex] = {
+              ...existing,
+              time: event.time,
+              files: mergeChangeFiles(existing.files, files)
+            }
+          }
+        }
         break
       }
       case 'compaction/summary': {

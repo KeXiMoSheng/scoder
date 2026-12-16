@@ -11,6 +11,8 @@ import type { SessionChangesPanelProps } from './types'
 /** 一个文件在本会话内的累计改动；turn 取最早出现的那一轮，作为 diff 基线 */
 interface SessionChangedFile extends ToolFileChange {
   turn: number
+  /** 改动来自子智能体时的来源会话 id；缺省表示当前会话自己的改动 */
+  sessionId?: string
 }
 
 /** 文件/会话的审查状态 */
@@ -77,16 +79,25 @@ function aggregateReviewState(
  * 状态 A 优先（本会话创建过）。
  */
 function collectSessionChanges(messages: readonly AiMessageView[]): SessionChangedFile[] {
-  // 先按 turn + path 去重：同一轮的进行中清单与最终清单不应重复累计
+  // 先按来源会话 + turn + path 去重：同一轮的进行中清单与最终清单不应重复累计
   const perTurn = new Map<string, SessionChangedFile>()
   for (const message of messages) {
-    if (message.kind !== 'changes' || message.turn === undefined) {
+    if (message.kind !== 'changes') {
       continue
     }
     for (const file of message.files) {
-      const key = `${message.turn}:${file.path}`
+      const turn = file.turn ?? message.turn
+      if (turn === undefined) {
+        continue
+      }
+      const source = file.sessionId ?? ''
+      const key = `${source}:${turn}:${file.path}`
       if (!perTurn.has(key)) {
-        perTurn.set(key, { ...file, turn: message.turn })
+        perTurn.set(key, {
+          ...file,
+          turn,
+          ...(file.sessionId === undefined ? {} : { sessionId: file.sessionId })
+        })
       }
     }
   }
@@ -99,7 +110,8 @@ function collectSessionChanges(messages: readonly AiMessageView[]): SessionChang
     }
     existing.added += file.added
     existing.removed += file.removed
-    existing.turn = Math.min(existing.turn, file.turn)
+    // 消息按时间排列：第一次遇到的来源与轮次就是最早那次改动，
+    // 跨父会话 / 子会话的轮次不能直接比大小，因此不取 min。
     if (file.status === 'A') {
       existing.status = 'A'
     }
@@ -124,19 +136,46 @@ export default function SessionChangesPanel({
   const [open, setOpen] = useState(true)
   const [reviews, setReviews] = useState<ReadonlyMap<string, AiFileReview>>(new Map())
   const files = useMemo(() => collectSessionChanges(messages), [messages])
+  // 父会话与子会话各自维护审查进度；子智能体的改动按来源会话一并读取
+  const reviewSessionIds = useMemo(() => {
+    const ids = new Set<string>()
+    if (sessionId !== null) {
+      ids.add(sessionId)
+    }
+    for (const message of messages) {
+      if (message.kind !== 'changes') {
+        continue
+      }
+      for (const file of message.files) {
+        if (file.sessionId !== undefined) {
+          ids.add(file.sessionId)
+        }
+      }
+    }
+    return [...ids]
+  }, [messages, sessionId])
 
-  // 审查进度保存在主进程的会话目录里；版本变化（采纳/拒绝）后重新读取
+  // 审查进度保存在主进程各会话目录里；版本变化（采纳/拒绝）后重新读取
   useEffect(() => {
-    if (cwd === null || sessionId === null) {
+    if (cwd === null || reviewSessionIds.length === 0) {
       return
     }
     let cancelled = false
-    void window.api.ai
-      .readReviews(cwd, sessionId)
-      .then((list) => {
-        if (!cancelled) {
-          setReviews(new Map(list.map((review) => [review.path, review])))
+    void Promise.all(
+      reviewSessionIds.map((id) => window.api.ai.readReviews(cwd, id).catch(() => []))
+    )
+      .then((lists) => {
+        if (cancelled) {
+          return
         }
+        const byPath = new Map<string, AiFileReview>()
+        for (const review of lists.flat()) {
+          const previous = byPath.get(review.path)
+          if (previous === undefined || review.updatedAt > previous.updatedAt) {
+            byPath.set(review.path, review)
+          }
+        }
+        setReviews(byPath)
       })
       .catch(() => {
         if (!cancelled) {
@@ -146,7 +185,7 @@ export default function SessionChangesPanel({
     return () => {
       cancelled = true
     }
-  }, [cwd, reviewsVersion, sessionId])
+  }, [cwd, reviewSessionIds, reviewsVersion])
 
   const added = files.reduce((total, file) => total + file.added, 0)
   const removed = files.reduce((total, file) => total + file.removed, 0)
@@ -192,7 +231,7 @@ export default function SessionChangesPanel({
                   type="button"
                   className="flex w-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-2 py-1 text-left text-[12px] transition-colors hover:bg-hover/60"
                   title={`查看 ${file.path} 在本会话的改动 · ${REVIEW_LABEL[state]}`}
-                  onClick={() => onOpenChange(file.path, file.turn)}
+                  onClick={() => onOpenChange(file.path, file.turn, file.sessionId)}
                 >
                   <span className="inline-flex shrink-0 items-center justify-center">
                     <FileIcon name={basename(file.path)} />

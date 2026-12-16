@@ -602,9 +602,10 @@ function App(): React.JSX.Element {
    * path 是相对工作区根的卡片路径；轮次来自消息条目（旧日志没有轮次时该入口不可用）。
    */
   const handleOpenChange = useCallback(
-    (path: string, turn: number): void => {
+    (path: string, turn: number, sourceSessionId?: string): void => {
       const absolute = resolveWorkspacePath(path)
-      const sessionId = aiSessions.activeId
+      // 子智能体的改动按来源子会话取基线；父会话自己的改动用当前激活会话
+      const sessionId = sourceSessionId ?? aiSessions.activeId
       if (absolute === null || sessionId === null) {
         return
       }
