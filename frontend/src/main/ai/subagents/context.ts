@@ -10,12 +10,16 @@ import { DEFAULT_SUBAGENT_MAX_DEPTH, SUBAGENT_TOOL_NAME } from './task'
 /**
  * 解析当前 agent 在委派树里的位置。
  * @param registry 当前这一轮可以看到的工具（子智能体会拿到裁剪后的副本）
+ * @param teamEnabled 当前模型是否开启智能体团队协作
  * @returns 根且有委派工具、或任意子智能体时的提示词上下文；其余情况为 undefined
  */
-export function subagentPromptContext(registry: ToolRegistry): DelegationPromptContext | undefined {
+export function subagentPromptContext(
+  registry: ToolRegistry,
+  teamEnabled = true
+): DelegationPromptContext | undefined {
   const frame = currentDelegationFrame()
   const depth = frame?.depth ?? 0
-  const hasTool = registry.get(SUBAGENT_TOOL_NAME) !== undefined
+  const hasTool = teamEnabled && registry.get(SUBAGENT_TOOL_NAME) !== undefined
   if (depth === 0 && !hasTool) {
     return undefined
   }

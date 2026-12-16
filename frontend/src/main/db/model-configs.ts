@@ -16,17 +16,17 @@ import { DbError } from './errors'
 
 /** 查询列固定列出，避免 SELECT * 在加字段后把多余列带进映射 */
 const MODEL_CONFIG_COLUMNS =
-  'id, provider_name, base_url, display_name, model_name, api_key, context_window, reasoning_effort, context_windows, reasoning_efforts, credits, created_at, updated_at'
+  'id, provider_name, base_url, display_name, model_name, api_key, context_window, reasoning_effort, context_windows, reasoning_efforts, team_enabled, credits, created_at, updated_at'
 
 /** 新增行的语句：单条新建与批量导入共用同一份列顺序 */
 const INSERT_MODEL_CONFIG_SQL = `
   INSERT INTO model_configs (
     provider_name, base_url, display_name, model_name, api_key,
-    context_window, reasoning_effort, context_windows, reasoning_efforts, credits
+    context_window, reasoning_effort, context_windows, reasoning_efforts, team_enabled, credits
   )
   VALUES (
     @providerName, @baseUrl, @displayName, @modelName, @apiKey,
-    @contextWindow, @reasoningEffort, @contextWindows, @reasoningEfforts, @credits
+    @contextWindow, @reasoningEffort, @contextWindows, @reasoningEfforts, @teamEnabled, @credits
   )
 `
 
@@ -46,6 +46,7 @@ const UPDATE_MODEL_CONFIG_SQL = `
       reasoning_effort = @reasoningEffort,
       context_windows = COALESCE(@contextWindows, context_windows),
       reasoning_efforts = COALESCE(@reasoningEfforts, reasoning_efforts),
+      team_enabled = COALESCE(@teamEnabled, team_enabled),
       credits = COALESCE(@credits, credits),
       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
   WHERE id = @id
@@ -66,6 +67,7 @@ interface ModelConfigRow {
   reasoning_effort: string
   context_windows: string
   reasoning_efforts: string
+  team_enabled: number
   credits: string
   created_at: string
   updated_at: string
@@ -89,6 +91,7 @@ function toModelConfig(row: ModelConfigRow): ModelConfig {
     ),
     contextWindows,
     reasoningEfforts,
+    teamEnabled: row.team_enabled === 1,
     credits: row.credits ?? '',
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -202,6 +205,17 @@ function normalizeCredits(value: unknown): string | undefined {
   return value.trim()
 }
 
+/** 智能体团队协作开关校验：缺省表示本次不更新 */
+function normalizeTeamEnabled(value: unknown): boolean | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (typeof value !== 'boolean') {
+    throw new DbError('智能体团队协作开关无效', 'INVALID_ARGUMENT')
+  }
+  return value
+}
+
 /**
  * 校验并清洗表单输入：除 API Key 外均不允许为空。
  * 清洗放在仓储入口，IPC、命令行或测试等任何调用方都得到同一套规则。
@@ -215,6 +229,7 @@ function normalizeInput(input: ModelConfigInput): ModelConfigInput {
   const reasoningEffort = normalizeReasoningEffort(input.reasoningEffort)
   const contextWindows = normalizeNumberList(input.contextWindows, '上下文窗口档位')
   const reasoningEfforts = normalizeStringList(input.reasoningEfforts, '思考深度档位')
+  const teamEnabled = normalizeTeamEnabled(input.teamEnabled)
   const credits = normalizeCredits(input.credits)
   const normalized: ModelConfigInput = {
     providerName: text(input.providerName),
@@ -228,6 +243,7 @@ function normalizeInput(input: ModelConfigInput): ModelConfigInput {
     // 显式空数组表示服务商不再提供档位，需要清空元数据
     ...(contextWindows !== undefined ? { contextWindows } : {}),
     ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+    ...(teamEnabled !== undefined ? { teamEnabled } : {}),
     ...(credits ? { credits } : {})
   }
   if (!normalized.providerName) {
@@ -293,6 +309,7 @@ function insertValues(input: ModelConfigInput): Record<string, unknown> {
     ),
     contextWindows: JSON.stringify(contextWindows),
     reasoningEfforts: JSON.stringify(reasoningEfforts),
+    teamEnabled: input.teamEnabled === true ? 1 : 0,
     credits: input.credits ?? ''
   }
 }
@@ -333,6 +350,7 @@ function updateValues(
       input.contextWindows !== undefined ? JSON.stringify(input.contextWindows) : null,
     reasoningEfforts:
       input.reasoningEfforts !== undefined ? JSON.stringify(input.reasoningEfforts) : null,
+    teamEnabled: input.teamEnabled === undefined ? null : input.teamEnabled ? 1 : 0,
     credits: input.credits ?? null,
     id: existing.id
   }

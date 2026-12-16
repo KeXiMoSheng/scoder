@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowRight, Folder, Square, X } from 'lucide-react'
+import { ArrowRight, Folder, Loader2, Square, X } from 'lucide-react'
 import { DEFAULT_CONTEXT_WINDOW } from '@shared/ai/context'
 import { attachmentKey } from '@shared/ai/attachments'
 import type { ModelConfig } from '@shared/model-config/types'
@@ -59,6 +59,7 @@ const STOP_BUTTON_CLASS =
 export default function AiComposer({
   disabled = false,
   running = false,
+  backgroundRunning = false,
   usage,
   projectPath,
   canCreateSession,
@@ -192,7 +193,8 @@ export default function AiComposer({
         modelName: model.modelName,
         apiKey: model.apiKey,
         contextWindow: settings.contextWindow,
-        reasoningEffort: settings.reasoningEffort
+        reasoningEffort: settings.reasoningEffort,
+        teamEnabled: settings.teamEnabled
       })
       setModels((previous) => previous.map((item) => (item.id === saved.id ? saved : item)))
     },
@@ -413,7 +415,9 @@ export default function AiComposer({
                   : !hasContent && queuedCount > 0
                     ? `Ctrl/Cmd+Enter 把 ${queuedCount} 条排队消息一起插话发送`
                     : '生成中：Enter 排队，Ctrl/Cmd+Enter 插话，Esc 停止'
-                : '输入消息，Enter 发送，Shift+Enter 换行；输入 / 选择技能'
+                : backgroundRunning
+                  ? '子智能体后台运行中：Enter 发送新消息，Esc 停止子智能体'
+                  : '输入消息，Enter 发送，Shift+Enter 换行；输入 / 选择技能'
           }
           value={value}
           disabled={disabled}
@@ -457,7 +461,7 @@ export default function AiComposer({
               }
             }
             // 停在心里觉得不对的时候手不用离开键盘：Esc 等价于点停止键
-            if (event.key === 'Escape' && running && onAbort) {
+            if (event.key === 'Escape' && (running || backgroundRunning) && onAbort) {
               event.preventDefault()
               onAbort()
               return
@@ -488,37 +492,32 @@ export default function AiComposer({
           onUpdateModel={handleSaveCallSettings}
         />
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          {!running && backgroundRunning ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-dim">
+              <Loader2 className="size-3 animate-spin" />
+              子智能体运行中
+            </span>
+          ) : null}
           <AiContextUsage
             usage={displayUsage}
             canCreate={canCreateSession}
             onCreateSession={onCreateSession}
             onCompact={onCompact}
           />
-          {running && onAbort ? (
-            <>
-              {/* 生成中发送键不消失：它现在是「排队发送」，插话走 Ctrl/Cmd+Enter */}
-              {onQueue === undefined ? null : (
-                <button
-                  type="button"
-                  className={SEND_BUTTON_CLASS}
-                  aria-label="排队发送"
-                  title="排队发送（Enter）；插话发送（Ctrl/Cmd+Enter）"
-                  disabled={!canSend}
-                  onClick={submit}
-                >
-                  <ArrowRight className="size-4" strokeWidth={2.5} />
-                </button>
-              )}
+          {running && onAbort !== undefined ? (
+            // 生成中发送键不消失：它现在是「排队发送」，插话走 Ctrl/Cmd+Enter
+            onQueue === undefined ? null : (
               <button
                 type="button"
-                className={STOP_BUTTON_CLASS}
-                aria-label="停止生成"
-                title="停止生成（Esc）"
-                onClick={onAbort}
+                className={SEND_BUTTON_CLASS}
+                aria-label="排队发送"
+                title="排队发送（Enter）；插话发送（Ctrl/Cmd+Enter）"
+                disabled={!canSend}
+                onClick={submit}
               >
-                <Square className="size-3 fill-current" strokeWidth={0} />
+                <ArrowRight className="size-4" strokeWidth={2.5} />
               </button>
-            </>
+            )
           ) : (
             <button
               type="button"
@@ -531,6 +530,17 @@ export default function AiComposer({
               <ArrowRight className="size-4" strokeWidth={2.5} />
             </button>
           )}
+          {onAbort !== undefined && (running || backgroundRunning) ? (
+            <button
+              type="button"
+              className={STOP_BUTTON_CLASS}
+              aria-label={running ? '停止生成' : '停止后台子智能体'}
+              title={running ? '停止生成（Esc）' : '停止后台子智能体（Esc）'}
+              onClick={onAbort}
+            >
+              <Square className="size-3 fill-current" strokeWidth={0} />
+            </button>
+          ) : null}
         </div>
       </div>
     </div>

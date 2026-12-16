@@ -395,6 +395,10 @@ export type AiEvent =
    * 不是用户敲的输入，界面按提示卡片展示。
    */
   | { type: 'notice'; text: string }
+  /** 一个后台子智能体启动：父会话收到，界面据此把子智能体列进列表并显示运行中 */
+  | { type: 'subagent-started'; subagent: AiSubagentInfo }
+  /** 一个后台子智能体结算（完成 / 失败 / 中止）：界面更新该子智能体的状态与耗时 */
+  | { type: 'subagent-settled'; subagent: AiSubagentInfo }
   /**
    * 尚未送达的插话被丢弃：本轮被中止、出错或结束后没有再接续。
    * 文本随事件带回，界面把它们还给输入框，避免用户敲的字无声消失。
@@ -565,6 +569,31 @@ export interface AiPendingDeliveryView {
   attachments: AiAttachmentView[]
 }
 
+/** 子智能体状态：running 表示仍在后台执行，其余为终态 */
+export type AiSubagentStatus = 'running' | 'completed' | 'error' | 'aborted'
+
+/**
+ * 列表与切换视图用的子智能体摘要。
+ * 内容本身在独立的子会话日志里；这里只保留列表展示与定位所需的元信息。
+ */
+export interface AiSubagentInfo {
+  /** 子会话 id：点击进入子智能体思考过程时按它读取子会话日志与事件流 */
+  sessionId: string
+  /** 模型与界面引用的名字：同一父会话内唯一（agent-1、agent-2…） */
+  name: string
+  /** 任务说明里的短标题 */
+  description: string
+  /** 相对根的委派深度 */
+  depth: number
+  status: AiSubagentStatus
+  /** 启动时间（Unix 毫秒） */
+  startedAt: number
+  /** 结算时间（Unix 毫秒）；运行中缺省 */
+  endedAt?: number
+  /** 子智能体改过的文件（相对工作区根，未审查）；没有则缺省 */
+  files?: string[]
+}
+
 /** 打开会话时载入的内容：磁盘历史 + 执行状态 + 按日志重放出的上下文用量 */
 export interface AiLoadedSession {
   messages: AiMessageView[]
@@ -573,6 +602,8 @@ export interface AiLoadedSession {
   usage: AiContextUsage
   /** 还排在收件箱里的消息：刷新界面后队列条与待送达气泡照旧 */
   pending: AiPendingDeliveryView[]
+  /** 当前会话的历史及正在执行的子智能体（子会话本身载入时为空） */
+  subagents: AiSubagentInfo[]
 }
 
 /**

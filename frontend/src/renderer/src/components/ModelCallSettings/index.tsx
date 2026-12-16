@@ -3,6 +3,7 @@ import { formatContextWindow } from '@shared/ai/context'
 import { contextWindowOptions, reasoningEffortOptions } from '@shared/model-config/options'
 import { extractErrorMessage } from '../../lib/errorMessage'
 import {
+  DropdownMenuCheckboxItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -11,7 +12,7 @@ import {
 import type { CallSettingsFieldsProps, ModelCallSettingsValue } from './types'
 
 /**
- * 单个模型的调用设置：上下文窗口、思考深度两组单选。
+ * 单个模型的调用设置：上下文窗口、思考深度两组单选，以及智能体团队协作开关。
  * 由模型行的编辑按钮以浮层形式打开；点选即保存并保持菜单展开，
  * 保存失败时回滚勾选并在底部提示错误。
  */
@@ -22,11 +23,13 @@ export function CallSettingsFields({ model, onSave }: CallSettingsFieldsProps): 
 
   const contextWindow = draft?.contextWindow ?? model.contextWindow
   const reasoningEffort = draft?.reasoningEffort ?? model.reasoningEffort
+  const teamEnabled = draft?.teamEnabled ?? model.teamEnabled
   // 一键导入时记录的该模型档位；旧配置没有元数据时回退到通用档位
   const contextOptions = contextWindowOptions(model)
   const effortOptions = reasoningEffortOptions(model)
 
-  const persist = (next: ModelCallSettingsValue): void => {
+  const persist = (patch: Partial<ModelCallSettingsValue>): void => {
+    const next: ModelCallSettingsValue = { contextWindow, reasoningEffort, teamEnabled, ...patch }
     setError(null)
     setDraft(next)
     onSave(model.id, next)
@@ -38,11 +41,15 @@ export function CallSettingsFields({ model, onSave }: CallSettingsFieldsProps): 
   }
 
   const chooseContextWindow = (value: string): void => {
-    persist({ contextWindow: Number(value), reasoningEffort })
+    persist({ contextWindow: Number(value) })
   }
 
   const chooseReasoningEffort = (value: string): void => {
-    persist({ contextWindow, reasoningEffort: value })
+    persist({ reasoningEffort: value })
+  }
+
+  const chooseTeamEnabled = (value: boolean): void => {
+    persist({ teamEnabled: value })
   }
 
   // preventDefault：点选项后保持菜单展开，方便连续调整另一组
@@ -83,6 +90,20 @@ export function CallSettingsFields({ model, onSave }: CallSettingsFieldsProps): 
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>
+
+      <DropdownMenuSeparator />
+
+      <DropdownMenuCheckboxItem
+        checked={teamEnabled}
+        className="py-1.5 pl-8 text-[12px]"
+        onSelect={keepOpen}
+        onCheckedChange={(checked) => chooseTeamEnabled(checked === true)}
+      >
+        智能体团队协作
+      </DropdownMenuCheckboxItem>
+      <p className="mx-2 mt-0.5 mb-1 text-[10px] leading-4 text-dim">
+        开启后模型才能创建并操作子智能体
+      </p>
 
       {error ? (
         <p className="mx-2 mt-1 mb-0 text-[10px] leading-4 text-danger" title={error}>

@@ -56,6 +56,8 @@ export interface SubagentDeps {
   readonly runTurn: (options: RunTurnOptions) => Promise<AiTurnEndReason>
   readonly settings: AiRuntimeSettings
   readonly mcpServers?: readonly McpPromptServer[]
+  /** 子级事件出口：主进程转发给子智能体视图，和父会话事件互不混淆 */
+  readonly onEvent?: (event: AiEvent) => void
 }
 
 /** 一次子智能体执行的结果 */
@@ -143,7 +145,7 @@ export async function executeSubagentTask(
   prepared: PreparedSubagent
 ): Promise<SubagentOutcome> {
   const { childSessionId, childDepth, maxDepth, frame, capabilities } = prepared
-  const collector = new SubagentEventCollector(parent.notifyFilesChanged)
+  const collector = new SubagentEventCollector(parent.notifyFilesChanged, deps.onEvent)
 
   const request: AiSendRequest = {
     sessionId: childSessionId,
@@ -221,10 +223,14 @@ class SubagentEventCollector {
   private error: string | undefined
   readonly files = new Set<string>()
 
-  constructor(private readonly notifyFilesChanged?: (paths: readonly string[]) => void) {}
+  constructor(
+    private readonly notifyFilesChanged?: (paths: readonly string[]) => void,
+    private readonly forward?: (event: AiEvent) => void
+  ) {}
 
   /** 交给子级 runTurn 的事件出口 */
   readonly emit = (event: AiEvent): void => {
+    this.forward?.(event)
     switch (event.type) {
       case 'step-start':
         // 上一步已经结束：有文字就记为「此前最后一段答复」

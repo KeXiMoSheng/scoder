@@ -45,6 +45,11 @@ export interface ToolContext {
   /** 当前已连接的 MCP 服务端：子智能体的系统提示据此描述外部工具 */
   mcpServers?: readonly McpPromptServer[]
   /**
+   * 当前模型是否开启智能体团队协作。
+   * 关闭时即使模型绕过工具清单发起 subagent 调用，执行期也拒绝。
+   */
+  teamEnabled?: boolean
+  /**
    * 通知界面有文件落盘（相对工作区根）。
    * 工具自己的改动由循环统一通知；这条通道供启动子智能体的工具转交子级改动。
    */

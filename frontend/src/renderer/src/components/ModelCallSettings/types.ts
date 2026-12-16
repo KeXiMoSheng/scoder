@@ -1,4 +1,4 @@
-/** 调用设置（上下文窗口与思考深度）的对外类型定义 */
+/** 调用设置（上下文窗口、思考深度与智能体团队协作）的对外类型定义 */
 import type {
   ModelConfig,
   ModelContextWindow,
@@ -9,6 +9,8 @@ import type {
 export interface ModelCallSettingsValue {
   contextWindow: ModelContextWindow
   reasoningEffort: ModelReasoningEffort
+  /** 是否开启智能体团队协作：只有开启时模型才能创建并操作子智能体 */
+  teamEnabled: boolean
 }
 
 /** 两组单选项的表单：作用于单个模型 */

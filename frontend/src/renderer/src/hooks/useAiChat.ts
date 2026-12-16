@@ -9,6 +9,7 @@ import type {
   AiMessageView,
   AiPendingDeliveryView,
   AiQuestionAnswer,
+  AiSubagentInfo,
   ToolFileChange
 } from '@shared/ai/types'
 import { toAttachmentView } from '../lib/aiAttachment'
@@ -144,6 +145,8 @@ export interface AiChatApi {
   messages: AiMessageView[]
   /** 当前会话是否有一轮正在执行 */
   running: boolean
+  /** 当前会话的后台子智能体列表（含已结算与正在运行的） */
+  subagents: readonly AiSubagentInfo[]
   /** 最近一次错误，展示在消息列表底部 */
   error: string | null
   /** 当前上下文用量；载入前为 null */
@@ -197,6 +200,7 @@ export interface AiChatApi {
 export function useAiChat(sessionId: string | null, cwd: string | null): AiChatApi {
   const [messages, setMessages] = useState<AiMessageView[]>([])
   const [running, setRunning] = useState(false)
+  const [subagents, setSubagents] = useState<AiSubagentInfo[]>([])
   const [error, setError] = useState<string | null>(null)
   // 上下文用量由主进程统计；载入历史时带回一次，之后由 context-usage 事件更新
   const [usage, setUsage] = useState<AiContextUsage | null>(null)
@@ -231,6 +235,7 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
         }
         setMessages(loaded.messages)
         setRunning(loaded.running)
+        setSubagents([...loaded.subagents])
         setUsage(loaded.usage)
         updatePending([...loaded.pending])
       })
@@ -251,6 +256,18 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
     }
     return window.api.ai.onEvent(({ sessionId: sourceId, event }) => {
       if (sourceId !== sessionId) {
+        return
+      }
+      if (event.type === 'subagent-started' || event.type === 'subagent-settled') {
+        const info = event.subagent
+        setSubagents((previous) => {
+          const index = previous.findIndex((item) => item.sessionId === info.sessionId)
+          const next =
+            index === -1
+              ? [...previous, info]
+              : previous.map((item, itemIndex) => (itemIndex === index ? info : item))
+          return next.sort((left, right) => left.startedAt - right.startedAt)
+        })
         return
       }
       // 待发消息是跨轮次的状态：送达与丢弃都不进消息事件的状态机，单独收掉排队行
@@ -448,6 +465,7 @@ export function useAiChat(sessionId: string | null, cwd: string | null): AiChatA
   return {
     messages,
     running,
+    subagents,
     error,
     usage,
     send,

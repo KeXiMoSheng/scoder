@@ -79,6 +79,15 @@ export function newChildSessionId(): string {
   return `sub-${randomUUID().replace(/-/g, '')}`
 }
 
+/**
+ * 版本无关地判断一个会话 id 是否属于独立的子智能体会话日志目录。
+ * 子会话 id 始终带 `sub-` 前缀；用户会话 id 是随机 UUID，不会撞上。
+ * @param id 会话 id
+ */
+export function isSubagentSessionId(id: string): boolean {
+  return id.startsWith('sub-')
+}
+
 /** 名称兜底：显式值优先，否则取任务说明的第一行，统一截断 */
 function descriptionOf(raw: unknown, prompt: string): string {
   const explicit = typeof raw === 'string' ? raw.trim() : ''

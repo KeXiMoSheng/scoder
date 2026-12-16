@@ -20,6 +20,8 @@ export interface AiComposerProps {
   disabled?: boolean
   /** 当前会话正在执行：允许继续输入，但禁止并发发送 */
   running?: boolean
+  /** 主轮次空闲但后台子智能体仍在运行：显示运行中状态与停止入口，发送仍开新轮 */
+  backgroundRunning?: boolean
   /** 当前会话上下文用量；null 表示尚未载入 */
   usage: AiContextUsage | null
   /** 当前项目根目录：`/` 命令菜单据此列出该工作区已启用的技能 */

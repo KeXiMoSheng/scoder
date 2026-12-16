@@ -26,6 +26,7 @@ import type {
   AiSessionSummary,
   AiStagedImage,
   AiStagedImageInput,
+  AiSubagentInfo,
   ToolCardView
 } from '../../shared/ai/types'
 import type { ModelConfig } from '../../shared/model-config/types'
@@ -57,7 +58,14 @@ import { attachmentsOf, modelTextOf, textOf, toMessageViews } from './session/vi
 import { loadActiveSkills } from './skills/loader'
 import { parseSkillCommands, unknownSkillMessage } from './skills/command'
 import { settlementNoticeText, type SubagentSettlement } from './subagents/notice'
-import { abortAllSubagents, abortSubagentsForSession } from './subagents/runtime'
+import {
+  abortAllSubagents,
+  abortSubagentsForSession,
+  getSubagentManager,
+  getSubagentSessionStore
+} from './subagents/runtime'
+import type { SubagentRecord } from './subagents/manager'
+import { isSubagentSessionId } from './subagents/task'
 import { errorMessage } from './tools/registry'
 
 /**
@@ -128,9 +136,84 @@ interface SessionBridge {
   readonly cwd: string
   readonly modelConfigId: number
   readonly model: OpenAiConfig
+  /** 发送时该模型的智能体团队协作开关：后台通知唤醒的新轮次沿用同一口径 */
+  readonly teamEnabled: boolean
 }
 
 const sessionBridges = new Map<string, SessionBridge>()
+
+/** 管理器记录 → 给界面列表与事件用的摘要 */
+function toSubagentInfo(record: SubagentRecord): AiSubagentInfo {
+  return {
+    sessionId: record.childSessionId,
+    name: record.name,
+    description: record.description,
+    depth: record.depth,
+    status: record.status,
+    startedAt: record.startedAt,
+    ...(record.endedAt === undefined ? {} : { endedAt: record.endedAt }),
+    ...(record.files.length > 0 ? { files: [...record.files] } : {})
+  }
+}
+
+/** 从父会话日志重建子智能体列表：重启后仍能看到历史子智能体并点进去 */
+function subagentsFromEvents(events: readonly SessionEvent[]): AiSubagentInfo[] {
+  const byId = new Map<string, AiSubagentInfo>()
+  for (const event of events) {
+    if (event.type === 'subagent/started') {
+      const data = event.data
+      byId.set(data.childSessionId, {
+        sessionId: data.childSessionId,
+        name: data.name,
+        description: data.description,
+        depth: data.depth,
+        status: 'running',
+        startedAt: event.time
+      })
+    } else if (event.type === 'subagent/settled') {
+      const data = event.data
+      const previous = byId.get(data.childSessionId)
+      if (previous === undefined) {
+        continue
+      }
+      byId.set(data.childSessionId, {
+        ...previous,
+        status: data.status,
+        endedAt: event.time,
+        ...(data.files !== undefined && data.files.length > 0 ? { files: [...data.files] } : {})
+      })
+    }
+  }
+  return [...byId.values()]
+}
+
+/** 当前会话的子智能体列表：日志里的历史条目 + 进程内活动记录的最新状态 */
+function listSessionSubagents(
+  rootSessionId: string,
+  events: readonly SessionEvent[]
+): AiSubagentInfo[] {
+  const byId = new Map<string, AiSubagentInfo>()
+  for (const info of subagentsFromEvents(events)) {
+    byId.set(info.sessionId, info)
+  }
+  const liveRecords = getSubagentManager()?.list(rootSessionId) ?? []
+  const liveIds = new Set(liveRecords.map((record) => record.childSessionId))
+  for (const record of liveRecords) {
+    byId.set(record.childSessionId, toSubagentInfo(record))
+  }
+  // 上次进程崩溃留下的「已启动但未结算」记录不再显示为仍在运行
+  for (const [childSessionId, info] of byId) {
+    if (info.status === 'running' && !liveIds.has(childSessionId)) {
+      byId.set(childSessionId, { ...info, status: 'aborted' })
+    }
+  }
+  return [...byId.values()].sort((left, right) => left.startedAt - right.startedAt)
+}
+
+/** 主会话与子会话分别落在各自日志仓库；基线与审查按同一 sessionId 取对应仓库 */
+function sessionStoreFor(id: string): SessionStore {
+  return isSubagentSessionId(id) ? getSubagentSessionStore() : sessions
+}
 
 /** 取（或新建）一个会话的收件箱 */
 function inboxFor(sessionId: string): PendingInbox {
@@ -263,6 +346,7 @@ async function wakeSessionWithNotice(
     model: bridge.model,
     signal: controller.signal,
     emit,
+    teamEnabled: bridge.teamEnabled,
     firstInput: { blocks: [...message.content], notice: true },
     onSubagentSettled: (settlement) => deliverSubagentSettlement(sessionId, settlement)
   }).finally(() => {
@@ -297,6 +381,61 @@ const MAX_CHANGE_BASELINE_CHARS = 8 * 1024 * 1024
  * 渲染进程只传 modelConfigId，密钥不经过渲染进程。
  */
 export function registerAiHandlers(): void {
+  // 子智能体的启动 / 结算 / 子会话实时事件统一从管理器转发给渲染进程：
+  // 父会话收到列表更新，子会话按自己的 sessionId 收到思考、工具与图片事件。
+  getSubagentManager()?.subscribe((event) => {
+    if (event.type === 'child-event') {
+      const bridge = sessionBridges.get(event.rootSessionId)
+      if (bridge === undefined || bridge.sender.isDestroyed()) {
+        return
+      }
+      emitAiEvent(bridge.sender, event.childSessionId, event.event)
+      return
+    }
+    const record = event.record
+    const bridge = sessionBridges.get(record.rootSessionId)
+    if (bridge === undefined || bridge.sender.isDestroyed()) {
+      return
+    }
+    if (event.type === 'started') {
+      void sessions
+        .record(bridge.cwd, record.rootSessionId, [
+          {
+            type: 'subagent/started',
+            data: {
+              childSessionId: record.childSessionId,
+              name: record.name,
+              description: record.description,
+              depth: record.depth
+            }
+          }
+        ])
+        .catch((error: unknown) => console.warn('记录子智能体启动事件失败', error))
+      emitAiEvent(bridge.sender, record.rootSessionId, {
+        type: 'subagent-started',
+        subagent: toSubagentInfo(record)
+      })
+      return
+    }
+    const status = record.status === 'running' ? 'error' : record.status
+    void sessions
+      .record(bridge.cwd, record.rootSessionId, [
+        {
+          type: 'subagent/settled',
+          data: {
+            childSessionId: record.childSessionId,
+            status,
+            ...(record.files.length > 0 ? { files: [...record.files] } : {})
+          }
+        }
+      ])
+      .catch((error: unknown) => console.warn('记录子智能体结算事件失败', error))
+    emitAiEvent(bridge.sender, record.rootSessionId, {
+      type: 'subagent-settled',
+      subagent: toSubagentInfo(record)
+    })
+  })
+
   ipcMain.handle(AI_CHANNELS.send, async (event, request: AiSendRequest): Promise<void> => {
     // 渲染进程输入一律视为不可信，先校验再落任何状态
     validateRequest(request)
@@ -335,7 +474,8 @@ export function registerAiHandlers(): void {
       sender: event.sender,
       cwd: request.cwd,
       modelConfigId: request.modelConfigId,
-      model: modelConfig
+      model: modelConfig,
+      teamEnabled: model.teamEnabled
     })
     const onSubagentSettled = (settlement: SubagentSettlement): void => {
       deliverSubagentSettlement(request.sessionId, settlement)
@@ -348,6 +488,7 @@ export function registerAiHandlers(): void {
       model: modelConfig,
       signal: controller.signal,
       emit,
+      teamEnabled: model.teamEnabled,
       onSubagentSettled
     }).finally(() => {
       finalizeTurn(request.sessionId, inbox, emit, !controller.signal.aborted)
@@ -658,6 +799,17 @@ export function registerAiHandlers(): void {
       if (typeof id !== 'string' || id.length === 0) {
         throw new Error('sessionId 无效')
       }
+      if (isSubagentSessionId(id)) {
+        const events = await getSubagentSessionStore().events(project, id)
+        const record = getSubagentManager()?.recordOf(id)
+        return {
+          messages: toMessageViews(events, describeToolCall),
+          running: record?.status === 'running',
+          usage: lastContextUsage(events, sessionContextWindow(events)),
+          pending: [],
+          subagents: []
+        }
+      }
       const events = await sessions.events(project, id)
       const inbox = inboxes.get(id)
       return {
@@ -669,7 +821,8 @@ export function registerAiHandlers(): void {
         // 只展示服务商真实返回的用量；从未调用过模型或未返回 usage 时为 0
         usage: lastContextUsage(events, sessionContextWindow(events)),
         // 刷新界面后，排队条与待送达气泡按主进程里真实的收件箱重建
-        pending: inbox === undefined ? [] : pendingDeliveryViews(inbox)
+        pending: inbox === undefined ? [] : pendingDeliveryViews(inbox),
+        subagents: listSessionSubagents(id, events)
       }
     }
   )
@@ -698,7 +851,7 @@ export function registerAiHandlers(): void {
       if (typeof path !== 'string' || path.length === 0) {
         throw new Error('文件路径无效')
       }
-      const status = await sessions.changeBaselineStatus(project, id, turn, path)
+      const status = await sessionStoreFor(id).changeBaselineStatus(project, id, turn, path)
       if (status === null) {
         return null
       }
@@ -743,7 +896,7 @@ export function registerAiHandlers(): void {
       if (before.length > MAX_CHANGE_BASELINE_CHARS) {
         throw new Error('改动基线内容过大')
       }
-      const status = await sessions.changeBaselineStatus(project, id, turn, path)
+      const status = await sessionStoreFor(id).changeBaselineStatus(project, id, turn, path)
       if (status === null) {
         throw new Error('该文件在本轮没有记录改动基线')
       }
@@ -823,6 +976,8 @@ async function startTurn(options: {
   model: OpenAiConfig
   signal: AbortSignal
   emit: (event: AiEvent) => void
+  /** 当前模型是否开启智能体团队协作（决定是否下发 subagent 工具与委派规则） */
+  teamEnabled: boolean
   /**
    * 本轮的开场输入覆盖：后台通知唤醒时直接给出内容块并标记 notice，
    * 不走用户消息的附件解析与 slash 命令。
@@ -856,6 +1011,7 @@ async function startTurn(options: {
         inbox,
         model,
         fs,
+        teamEnabled: options.teamEnabled,
         observation: observations,
         questions,
         registry,

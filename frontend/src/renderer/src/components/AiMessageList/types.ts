@@ -7,6 +7,8 @@ export interface AiMessageListProps {
   messages: AiMessageView[]
   /** 正在执行一轮对话：列表底部显示生成中提示 */
   running: boolean
+  /** 主轮次已结束但后台子智能体仍在运行的数量；大于 0 时显示“子智能体运行中” */
+  subagentsRunning?: number
   /** 最近一次错误；null 表示无错误 */
   error: string | null
   /** 已插话、等待下一步送达的消息：按 DSH 的做法直接排在对话末尾 */

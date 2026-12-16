@@ -28,6 +28,7 @@ import type { SkillRecord } from '../skills/discover'
 import { parseSkillCommands, renderSkillInstructions, unknownSkillMessage } from '../skills/command'
 import { subagentPromptContext } from '../subagents/context'
 import type { SubagentSettlement } from '../subagents/notice'
+import { SUBAGENT_TOOL_NAME } from '../subagents/task'
 import { errorMessage, type ToolExecutionResult, type ToolRegistry } from '../tools/registry'
 import type { QuestionBroker } from '../questions/broker'
 import type { McpPromptServer } from '../../../shared/mcp/types'
@@ -90,6 +91,12 @@ export interface RunTurnOptions {
    */
   skills?: readonly SkillRecord[]
   /**
+   * 当前模型是否开启智能体团队协作。
+   * 关闭时不下发 subagent 工具、不写委派规则，模型也就不能创建或操作子智能体；
+   * 直接调用循环的测试与子智能体会话缺省按开启处理。
+   */
+  teamEnabled?: boolean
+  /**
    * 本轮模型的输入能力：决定下发哪些工具、历史图片怎么重放、提示词写哪几段。
    * 由调用方解析后传入（见 capabilities.ts），循环本身不判断模型。
    */
@@ -135,6 +142,7 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
     skills = []
   } = options
   const { vision: supportsVision } = capabilities
+  const teamEnabled = options.teamEnabled ?? true
   // 消息开头的 /名字：未知命令先拒绝，免得模型收到一条自己也看不懂的指令
   const commands = parseSkillCommands(request.prompt, skills)
   if (commands.unknown.length > 0) {
@@ -188,11 +196,17 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
     memory,
     skills,
     commands.invoked,
-    subagentPromptContext(registry)
+    subagentPromptContext(registry, teamEnabled)
   )
   // 文本模型不下发 read_image：工具列表里没有它，模型就不会为一次注定失败的调用付费
   const tools = toOpenAiTools(
-    registry.list().filter((tool) => supportsVision || tool.requiresVision !== true)
+    registry
+      .list()
+      .filter(
+        (tool) =>
+          (supportsVision || tool.requiresVision !== true) &&
+          (teamEnabled || tool.name !== SUBAGENT_TOOL_NAME)
+      )
   )
   let reason: AiTurnEndReason = 'done'
 
@@ -280,6 +294,7 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
         model,
         modelConfigId: request.modelConfigId,
         mcpServers: options.mcpServers ?? [],
+        teamEnabled,
         sessions,
         changes,
         recordedChanges,
@@ -642,6 +657,8 @@ interface CallContext {
   modelConfigId: number
   /** 当前已连接的 MCP 服务端：子智能体的系统提示要与它的工具清单一致 */
   mcpServers: readonly McpPromptServer[]
+  /** 当前模型是否开启智能体团队协作：关闭时拒绝 subagent 工具调用 */
+  teamEnabled: boolean
   sessions: SessionStore
   changes: ChangeSnapshotStore
   /** 本轮已保存基线的文件路径：每个文件只记第一次改动前的内容 */
@@ -695,6 +712,7 @@ async function executeCall(
     model: context.model,
     modelConfigId: context.modelConfigId,
     mcpServers: context.mcpServers,
+    teamEnabled: context.teamEnabled,
     // 子智能体的文件改动发生在另一次 runTurn 里，由这里转交给界面
     notifyFilesChanged: (paths) => context.emit({ type: 'file-changed', paths: [...paths] }),
     ...(context.onSubagentSettled === undefined

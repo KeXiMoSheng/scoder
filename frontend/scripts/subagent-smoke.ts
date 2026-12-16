@@ -21,7 +21,7 @@ import { buildSystemPrompt, DEFAULT_MEMORY_CONTEXT } from '../src/main/ai/prompt
 import { QuestionBroker } from '../src/main/ai/questions/broker'
 import { SessionStore } from '../src/main/ai/session/store'
 import { createChildRegistry } from '../src/main/ai/subagents/childTools'
-import { SubagentManager } from '../src/main/ai/subagents/manager'
+import { SubagentManager, type SubagentManagerEvent } from '../src/main/ai/subagents/manager'
 import { settlementNoticeText, type SubagentSettlement } from '../src/main/ai/subagents/notice'
 import { runSubagentTask } from '../src/main/ai/subagents/run'
 import type { SubagentDeps, SubagentParent } from '../src/main/ai/subagents/run'
@@ -269,6 +269,54 @@ async function checkRealRun(): Promise<void> {
     )
     assert(!childRequest.tools.includes('subagent'), '深度上限 1 时子级请求的工具清单没有 subagent')
     assert(childRequest.tools.includes('read'), '子级请求保留普通工具')
+  } finally {
+    model.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+/** 关闭团队协作：模型请求里没有 subagent 工具，也没有委派规则 */
+async function checkTeamDisabled(): Promise<void> {
+  const model = await fakeModel()
+  const root = await mkdtemp(join(tmpdir(), 'scoder-subagent-team-off-'))
+  const project = join(root, 'project')
+  await mkdir(project, { recursive: true })
+  try {
+    const reason = await runTurn({
+      request: {
+        sessionId: 'session-team-off',
+        modelConfigId: 1,
+        cwd: project,
+        prompt: '普通任务'
+      },
+      inbox: new PendingInbox(),
+      model: {
+        baseUrl: model.baseUrl,
+        apiKey: 'test',
+        modelName: 'fake-model',
+        contextWindow: 8000,
+        reasoningEffort: 'low'
+      },
+      fs: await LocalFileSystem.create(project),
+      observation: new ObservationStore(),
+      questions: new QuestionBroker(),
+      registry: parentRegistry(),
+      sessions: new SessionStore(() => join(root, 'sessions')),
+      changes: new ChangeSnapshotStore(() => join(root, 'changes')),
+      settings: DEFAULT_AI_RUNTIME_SETTINGS,
+      capabilities: { vision: false },
+      emit: () => undefined,
+      signal: new AbortController().signal,
+      teamEnabled: false
+    })
+    assert(reason === 'done', '关闭团队协作时普通对话正常完成')
+    const request = model.requests[0]
+    assert(request !== undefined, '关闭团队协作时仍正常发起模型请求')
+    assert(!request.tools.includes('subagent'), '关闭团队协作时不下发 subagent 工具')
+    assert(
+      !String(request.messages[0]?.content ?? '').includes('委派子智能体的规则'),
+      '关闭团队协作时不写委派规则'
+    )
   } finally {
     model.close()
     await rm(root, { recursive: true, force: true })
@@ -530,6 +578,8 @@ async function checkManagerBackground(): Promise<void> {
       getSettings: () => DEFAULT_AI_RUNTIME_SETTINGS
     }
     const manager = new SubagentManager(deps)
+    const managerEvents: SubagentManagerEvent[] = []
+    manager.subscribe((event) => managerEvents.push(event))
     const model = {
       baseUrl: 'http://127.0.0.1:1',
       apiKey: '',
@@ -551,6 +601,15 @@ async function checkManagerBackground(): Promise<void> {
       modelConfigId: 1,
       onSubagentSettled: (settlement) => settled.push(settlement)
     }
+    const teamOff = await rejection(
+      Promise.resolve().then(() =>
+        manager.start(normalizeSubagentTask({ description: '团队关闭', prompt: '不应启动' }), {
+          ...ctx,
+          teamEnabled: false
+        })
+      )
+    )
+    assert(teamOff.includes('团队协作'), '关闭团队协作时执行期也拒绝委派')
     const first = manager.start(
       normalizeSubagentTask({ description: '任务一', prompt: '做第一件事' }),
       ctx
@@ -562,6 +621,11 @@ async function checkManagerBackground(): Promise<void> {
     assert(first.name === 'agent-1' && second.name === 'agent-2', '同一父会话内名字按序递增')
     assert(first.sessionId !== second.sessionId, '每次委派拿到独立子会话 id')
     assert(started.length === 2, '两次后台委派没有互相等待，启动后立即返回')
+    assert(manager.list('session-root').length === 2, '管理器按根会话列出全部子智能体')
+    assert(
+      managerEvents.filter((event) => event.type === 'started').length === 2,
+      '每次启动都发布 started 事件（界面据此更新列表）'
+    )
     gate.resolve()
     await waitFor(() => settled.length === 2)
     assert(
@@ -571,6 +635,20 @@ async function checkManagerBackground(): Promise<void> {
     assert(
       settled.some((item) => item.description === '任务一' && item.text.includes('核对完成')),
       '结算通知带上对应任务的最终答复'
+    )
+    assert(
+      managerEvents.filter((event) => event.type === 'settled').length === 2,
+      '每次结算都发布 settled 事件'
+    )
+    assert(
+      managerEvents.some(
+        (event) => event.type === 'child-event' && event.childSessionId === first.sessionId
+      ),
+      '子会话的思考与工具事件转发给子智能体视图'
+    )
+    assert(
+      manager.list('session-root').every((record) => record.status === 'completed'),
+      '管理器记录随结算更新为已完成'
     )
     const notice = settlementNoticeText({
       ...settled[0]!,
@@ -620,6 +698,7 @@ async function main(): Promise<void> {
   checkPrompts()
   checkNoticeInbox()
   await checkRealRun()
+  await checkTeamDisabled()
   await checkDepthGuard()
   await checkFailureModes()
   await checkFinalTextRules()

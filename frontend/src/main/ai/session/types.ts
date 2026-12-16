@@ -7,6 +7,7 @@
  */
 import type {
   AiAttachmentKind,
+  AiSubagentStatus,
   AiTokenUsage,
   AiTurnEndReason,
   ToolCardView
@@ -83,6 +84,22 @@ export interface SessionEventMap {
     steering?: true
     /** 后台任务通知（如子智能体结算）：不是用户输入，展示为提示卡片 */
     notice?: true
+  }
+  /**
+   * 后台子智能体启动：记在父会话日志里，历史重放时重建子智能体列表。
+   * 子智能体自己的思考与工具过程写在独立的子会话日志里，按 childSessionId 关联。
+   */
+  'subagent/started': {
+    childSessionId: string
+    name: string
+    description: string
+    depth: number
+  }
+  /** 后台子智能体结算：补上终态、结束时间与改动文件清单 */
+  'subagent/settled': {
+    childSessionId: string
+    status: Exclude<AiSubagentStatus, 'running'>
+    files?: string[]
   }
   /** 一次模型调用开始 */
   'step/start': { turn: number; step: number }

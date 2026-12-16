@@ -8,7 +8,7 @@
  * - 结算回调由主进程 AI 服务注入：父级还在执行就插进下一步，空闲就唤醒新一轮。
  */
 import type { AiRuntimeSettings } from '../../../shared/ai/settings'
-import type { AiTurnEndReason } from '../../../shared/ai/types'
+import type { AiEvent, AiSubagentStatus, AiTurnEndReason } from '../../../shared/ai/types'
 import type { ChangeSnapshotStore } from '../changes/snapshots'
 import type { RunTurnOptions } from '../loop/agentLoop'
 import type { SessionStore } from '../session/store'
@@ -34,7 +34,33 @@ export interface SubagentManagerDeps {
   readonly maxConcurrency?: number
 }
 
-interface ChildRecord {
+/** 管理器持有的完整子智能体记录：持久化到父会话前由主进程取快照 */
+export interface SubagentRecord {
+  readonly childSessionId: string
+  readonly parentSessionId: string
+  readonly rootSessionId: string
+  readonly name: string
+  readonly description: string
+  readonly depth: number
+  readonly startedAt: number
+  status: AiSubagentStatus
+  endedAt?: number
+  files: string[]
+}
+
+/** 子智能体管理器向外发布的事件：启动、结算与子会话实时事件 */
+export type SubagentManagerEvent =
+  | { readonly type: 'started'; readonly record: SubagentRecord }
+  | { readonly type: 'settled'; readonly record: SubagentRecord }
+  | {
+      readonly type: 'child-event'
+      readonly rootSessionId: string
+      readonly childSessionId: string
+      readonly event: AiEvent
+    }
+
+interface ChildRun {
+  readonly record: SubagentRecord
   readonly controller: AbortController
   readonly detachParentAbort: () => void
 }
@@ -44,10 +70,51 @@ interface ChildRecord {
  * 每次委派只做启动与登记，不等待子会话完成；异步结算负责释放容量并通知父会话。
  */
 export class SubagentManager {
-  private readonly active = new Map<string, Set<ChildRecord>>()
+  private readonly active = new Map<string, Set<ChildRun>>()
   private readonly nameCounters = new Map<string, number>()
+  /** 根会话 → 子会话 id → 记录：列表、历史核对与承载子会话实时事件 */
+  private readonly records = new Map<string, Map<string, SubagentRecord>>()
+  private readonly recordsByChild = new Map<string, SubagentRecord>()
+  private readonly listeners = new Set<(event: SubagentManagerEvent) => void>()
 
   constructor(private readonly deps: SubagentManagerDeps) {}
+
+  /**
+   * 订阅管理器的启动 / 结算 / 子会话事件。
+   * @param listener 事件回调；抛错会被吞掉，不能影响子智能体执行与其它订阅者
+   * @returns 取消订阅函数
+   */
+  subscribe(listener: (event: SubagentManagerEvent) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /** 某个根会话下已知的全部子智能体（按启动时间排序，含已结算的历史） */
+  list(rootSessionId: string): SubagentRecord[] {
+    const records = this.records.get(rootSessionId)
+    if (records === undefined) {
+      return []
+    }
+    return [...records.values()].sort((left, right) => left.startedAt - right.startedAt)
+  }
+
+  /** 按子会话 id 查找记录：载入子会话日志时确认它是否仍在执行 */
+  recordOf(childSessionId: string): SubagentRecord | undefined {
+    return this.recordsByChild.get(childSessionId)
+  }
+
+  /** 发布一条管理器事件：单个订阅者抛错不能打断执行或其它订阅者 */
+  private publish(event: SubagentManagerEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event)
+      } catch (error) {
+        console.warn('子智能体事件监听失败，已跳过', error)
+      }
+    }
+  }
 
   /**
    * 启动一个后台子智能体并立即返回激活信息。
@@ -57,6 +124,11 @@ export class SubagentManager {
    * @returns 激活信息：名字、子会话 id 与深度
    */
   start(task: SubagentTask, ctx: ToolContext): SubagentActivation {
+    if (ctx.teamEnabled === false) {
+      throw new Error(
+        '当前模型未开启「智能体团队协作」：请在模型选择器的调用设置里开启后再委派子智能体'
+      )
+    }
     if (ctx.model === undefined || ctx.modelConfigId === undefined) {
       throw new Error('当前轮没有模型上下文，无法委派子智能体')
     }
@@ -81,7 +153,7 @@ export class SubagentManager {
     }
     const prepared = prepareSubagent(parent, this.deps.maxDepth)
     const root = prepared.frame.rootSessionId
-    const active = this.active.get(root) ?? new Set<ChildRecord>()
+    const active = this.active.get(root) ?? new Set<ChildRun>()
     const limit = this.deps.maxConcurrency ?? MAX_ACTIVE_SUBAGENTS
     if (active.size >= limit) {
       throw new Error(
@@ -91,17 +163,33 @@ export class SubagentManager {
     const sequence = (this.nameCounters.get(ctx.sessionId) ?? 0) + 1
     this.nameCounters.set(ctx.sessionId, sequence)
     const name = `agent-${sequence}`
+    const record: SubagentRecord = {
+      childSessionId: prepared.childSessionId,
+      parentSessionId: ctx.sessionId,
+      rootSessionId: root,
+      name,
+      description: task.description,
+      depth: prepared.childDepth,
+      startedAt: Date.now(),
+      status: 'running',
+      files: []
+    }
+    const rootRecords = this.records.get(root) ?? new Map<string, SubagentRecord>()
+    rootRecords.set(record.childSessionId, record)
+    this.records.set(root, rootRecords)
+    this.recordsByChild.set(record.childSessionId, record)
     const onParentAbort = (): void => {
       childController.abort()
     }
     parentSignal.addEventListener('abort', onParentAbort, { once: true })
-    const record: ChildRecord = {
+    const run: ChildRun = {
+      record,
       controller: childController,
       detachParentAbort: () => {
         parentSignal.removeEventListener('abort', onParentAbort)
       }
     }
-    active.add(record)
+    active.add(run)
     this.active.set(root, active)
     const deps: SubagentDeps = {
       sessions: this.deps.sessions,
@@ -109,18 +197,35 @@ export class SubagentManager {
       registry: this.deps.registry,
       runTurn: this.deps.runTurn,
       settings: this.deps.getSettings(),
-      ...(ctx.mcpServers === undefined ? {} : { mcpServers: ctx.mcpServers })
+      ...(ctx.mcpServers === undefined ? {} : { mcpServers: ctx.mcpServers }),
+      onEvent: (event) => {
+        this.publish({
+          type: 'child-event',
+          rootSessionId: root,
+          childSessionId: prepared.childSessionId,
+          event
+        })
+      }
     }
-    const settle = (settlement: SubagentSettlement): void => {
+    const settle = (
+      status: Exclude<AiSubagentStatus, 'running'>,
+      files: readonly string[],
+      settlement: SubagentSettlement
+    ): void => {
+      record.status = status
+      record.endedAt = Date.now()
+      record.files = [...files]
+      this.publish({ type: 'settled', record })
       if (parentSignal.aborted) {
         return
       }
       ctx.onSubagentSettled?.(settlement)
     }
+    this.publish({ type: 'started', record })
     void executeSubagentTask(task, parent, deps, prepared).then(
       (outcome) => {
-        this.finish(root, record)
-        settle({
+        this.finish(root, run)
+        settle('completed', outcome.files, {
           name,
           description: task.description,
           childSessionId: outcome.sessionId,
@@ -131,13 +236,14 @@ export class SubagentManager {
         })
       },
       (error: unknown) => {
-        this.finish(root, record)
-        settle({
+        this.finish(root, run)
+        const aborted = childController.signal.aborted
+        settle(aborted ? 'aborted' : 'error', [], {
           name,
           description: task.description,
           childSessionId: prepared.childSessionId,
           depth: prepared.childDepth,
-          stopReason: childController.signal.aborted ? 'aborted' : 'error',
+          stopReason: aborted ? 'aborted' : 'error',
           text: error instanceof Error ? error.message : String(error),
           files: []
         })
@@ -152,13 +258,13 @@ export class SubagentManager {
   }
 
   /** 释放一次子智能体的容量与父信号监听 */
-  private finish(root: string, record: ChildRecord): void {
-    record.detachParentAbort()
+  private finish(root: string, run: ChildRun): void {
+    run.detachParentAbort()
     const active = this.active.get(root)
     if (active === undefined) {
       return
     }
-    active.delete(record)
+    active.delete(run)
     if (active.size === 0) {
       this.active.delete(root)
     }
@@ -173,16 +279,16 @@ export class SubagentManager {
     if (active === undefined) {
       return
     }
-    for (const record of active) {
-      record.controller.abort()
+    for (const run of active) {
+      run.controller.abort()
     }
   }
 
   /** 中止全部正在运行的子智能体 */
   abortAll(): void {
     for (const active of this.active.values()) {
-      for (const record of active) {
-        record.controller.abort()
+      for (const run of active) {
+        run.controller.abort()
       }
     }
   }

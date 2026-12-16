@@ -27,6 +27,7 @@ const PIN_THRESHOLD = 48
 export default function AiMessageList({
   messages,
   running,
+  subagentsRunning = 0,
   error,
   pendingSteers,
   emptyHint,
@@ -203,6 +204,11 @@ export default function AiMessageList({
         <p className="m-0 flex items-center gap-1.5 px-1 py-1 text-[12px] text-dim">
           <Loader2 className="size-3 shrink-0 animate-spin" />
           正在生成…
+        </p>
+      ) : subagentsRunning > 0 ? (
+        <p className="m-0 flex items-center gap-1.5 px-1 py-1 text-[12px] text-dim">
+          <Loader2 className="size-3 shrink-0 animate-spin" />
+          子智能体运行中（{subagentsRunning}）…
         </p>
       ) : null}
       {/* 与 DSH 一致：插话先以普通用户气泡排在对话末尾，送达后原地变成正式消息 */}

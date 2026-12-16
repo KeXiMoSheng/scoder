@@ -24,39 +24,67 @@ export const SUBAGENT_SESSIONS_DIR_NAME = 'subagent-sessions'
  * @returns 工具可调用的执行函数
  */
 export function createSubagentRunner(registry: ToolRegistry): SubagentRun {
-  let manager: SubagentManager | undefined
-  const ensure = (): SubagentManager => {
-    if (manager === undefined) {
-      const sessions = new SessionStore(() =>
-        join(app.getPath('userData'), SUBAGENT_SESSIONS_DIR_NAME)
-      )
-      const changes = new ChangeSnapshotStore(() =>
-        join(app.getPath('userData'), CHANGE_SNAPSHOT_DIR_NAME)
-      )
-      manager = new SubagentManager({
-        registry,
-        sessions,
-        changes,
-        runTurn,
-        // 每轮现读：用户在设置里改完步数/续接段数，下一次委派立即生效
-        getSettings: getAiRuntimeSettings
-      })
-    }
-    return manager
-  }
-  activeManager = ensure
-  return (task, ctx) => ensure().start(task, ctx)
+  registryRef = registry
+  return (task, ctx) => ensureManager().start(task, ctx)
 }
 
-/** 进程内唯一的子智能体管理器访问器：会话删除与应用退出据此中止后台子智能体 */
-let activeManager: (() => SubagentManager) | undefined
+/** 工具装配时登记的唯一注册表：管理器延迟创建，首次使用时 app 已就绪 */
+let registryRef: ToolRegistry | undefined
+let manager: SubagentManager | undefined
+let childSessions: SessionStore | undefined
+let childChanges: ChangeSnapshotStore | undefined
+
+function ensureChildSessions(): SessionStore {
+  childSessions ??= new SessionStore(() =>
+    join(app.getPath('userData'), SUBAGENT_SESSIONS_DIR_NAME)
+  )
+  return childSessions
+}
+
+function ensureChildChanges(): ChangeSnapshotStore {
+  childChanges ??= new ChangeSnapshotStore(() =>
+    join(app.getPath('userData'), CHANGE_SNAPSHOT_DIR_NAME)
+  )
+  return childChanges
+}
+
+function ensureManager(): SubagentManager {
+  if (manager !== undefined) {
+    return manager
+  }
+  if (registryRef === undefined) {
+    throw new Error('工具注册表尚未初始化，无法创建子智能体管理器')
+  }
+  manager = new SubagentManager({
+    registry: registryRef,
+    sessions: ensureChildSessions(),
+    changes: ensureChildChanges(),
+    runTurn,
+    // 每轮现读：用户在设置里改完步数/续接段数，下一次委派立即生效
+    getSettings: getAiRuntimeSettings
+  })
+  return manager
+}
+
+/**
+ * 进程内唯一的子智能体管理器：主进程 AI 服务用它读取列表/状态与订阅实时事件。
+ * 延迟创建到第一次使用时，避免模块加载期依赖 Electron 的 app 是否就绪。
+ */
+export function getSubagentManager(): SubagentManager | undefined {
+  return registryRef === undefined ? undefined : ensureManager()
+}
+
+/** 子智能体会话仓库：载入子会话历史与检查基线状态时复用同一实例 */
+export function getSubagentSessionStore(): SessionStore {
+  return ensureChildSessions()
+}
 
 /** 中止某个根会话当前及后台的全部子智能体 */
 export function abortSubagentsForSession(sessionId: string): void {
-  activeManager?.().abortSession(sessionId)
+  manager?.abortSession(sessionId)
 }
 
 /** 中止全部后台子智能体（应用退出时调用） */
 export function abortAllSubagents(): void {
-  activeManager?.().abortAll()
+  manager?.abortAll()
 }

@@ -47,6 +47,12 @@ export interface ModelConfig {
   contextWindows: number[]
   /** 模型支持的思考深度档位（来自远程 /models）；空数组表示按默认档位 low / high / max 展示 */
   reasoningEfforts: string[]
+  /**
+   * 是否开启智能体团队协作。
+   * 开启后模型才能创建并操作子智能体（下发 subagent 工具与委派规则）；
+   * 关闭时工具与提示词段一并隐藏，运行时也拒绝委派调用。
+   */
+  teamEnabled: boolean
   /** 消耗倍率，如 x0.69；空串表示服务商未提供 */
   credits: string
   /** 创建时间（UTC，ISO 字符串） */
@@ -82,6 +88,10 @@ export interface ModelConfigInput {
    * 缺省语义与 contextWindows 相同，显式空数组表示清空元数据、按默认档位处理。
    */
   reasoningEfforts?: string[]
+  /**
+   * 是否开启智能体团队协作；缺省时新建默认关闭，更新保留库里原值。
+   */
+  teamEnabled?: boolean
   /** 消耗倍率，来自 /models 的 credits，如 x0.69；空值表示本次不更新 */
   credits?: string
 }

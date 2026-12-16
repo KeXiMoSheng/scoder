@@ -12,7 +12,7 @@ export const APPLICATION_ID = 0x53434f44
  * 当前库结构版本。
  * 加表/加字段时：递增此常量，并在 MIGRATIONS 末尾追加一步；不要修改已发布的历史步骤。
  */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 /** 一次结构升级：只在库的 user_version 小于该步版本时执行一次 */
 interface Migration {
@@ -159,6 +159,12 @@ export const MIGRATIONS: readonly Migration[] = [
         ALTER TABLE model_configs ADD COLUMN reasoning_efforts TEXT NOT NULL DEFAULT '[]';
         ALTER TABLE model_configs ADD COLUMN credits TEXT NOT NULL DEFAULT '';
       `)
+  },
+  {
+    version: 9,
+    description: '模型启用智能体团队协作',
+    up: (db) =>
+      db.exec('ALTER TABLE model_configs ADD COLUMN team_enabled INTEGER NOT NULL DEFAULT 0;')
   }
 ]
 

@@ -271,7 +271,7 @@ export default function ModelSelector({
                         onClick={(event) => measureSettingsAnchor(event.currentTarget)}
                         className="inline-flex size-6 shrink-0 cursor-default items-center justify-center rounded-[3px] border-none bg-transparent p-0 text-dim transition-colors hover:bg-hover hover:text-fg focus-visible:bg-hover focus-visible:text-fg data-[state=open]:bg-hover data-[state=open]:text-fg"
                         aria-label={`编辑 ${model.displayName} 的调用设置`}
-                        title="上下文窗口与思考深度"
+                        title="上下文窗口、思考深度与智能体团队协作"
                       >
                         <Pencil className="size-3" />
                       </button>
