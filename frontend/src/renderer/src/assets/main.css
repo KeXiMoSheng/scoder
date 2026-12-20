@@ -318,6 +318,10 @@ body.is-resizing-row * {
 }
 
 .markdown-content img {
+  /* Tailwind preflight 把 img 设成 display:block；Markdown 里的图片是行内元素
+     （README 徽章等并排排列），恢复成原生 markdown-it 输出的行内排版 */
+  display: inline;
+  vertical-align: baseline;
   max-width: 100%;
   border-radius: 4px;
   /* 点击图片打开可缩放的查看器（见 MarkdownPreview / ImageLightbox） */

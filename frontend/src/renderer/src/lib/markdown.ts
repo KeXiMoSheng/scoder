@@ -255,23 +255,98 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
 }
 
 /**
- * 原始 HTML 里的 <img>：html: true 时 markdown-it 把整段 HTML 原样输出，
+ * 原始 HTML 里的图片：html: true 时 markdown-it 把整段 HTML 原样输出，
  * 不经过上面的 image 规则，相对路径会被当成页面地址解析（README 的本地截图因此 404）。
- * 这里只改 src 属性，width / alt / 内联样式等其他写法原样保留。
+ * <picture> 的 <source srcset> 也要改写：浏览器按媒体条件选中的是 source，
+ * 只改 <img src> 时，选中的 source 仍会按页面地址解析而 404。
+ * 这里只改 src / srcset 属性，width / alt / 内联样式等其他写法原样保留。
  */
-const HTML_IMAGE_TAG = /<img\b[^>]*>/gi
+const HTML_IMAGE_TAG = /<(?:img|source)\b[^>]*>/gi
 const HTML_IMAGE_SRC = /(\bsrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
+const HTML_IMAGE_SRCSET = /(\bsrcset\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
+
+/**
+ * 改写 srcset 里的候选地址（如 "a.png 1x, b.png 2x"）。
+ * 候选地址以空白分隔，描述符以逗号分隔；data: 地址自带逗号，不能按逗号直接切分。
+ * 没有候选需要改写时原样返回，避免破坏原文的空白格式。
+ */
+function rewriteSrcset(srcset: string, basePath?: string): string {
+  const candidates: Array<{ url: string; descriptor: string }> = []
+  let changed = false
+  let index = 0
+  while (index < srcset.length) {
+    // 跳过前导空白与候选之间的逗号
+    while (index < srcset.length && /[\s,]/.test(srcset[index])) {
+      index += 1
+    }
+    if (index >= srcset.length) {
+      break
+    }
+    const urlStart = index
+    while (index < srcset.length && !/\s/.test(srcset[index])) {
+      index += 1
+    }
+    let url = srcset.slice(urlStart, index)
+    // 地址末尾的逗号是分隔符，不属于地址
+    let trailingCommas = ''
+    while (url.endsWith(',')) {
+      trailingCommas += ','
+      url = url.slice(0, -1)
+    }
+    const descriptorStart = index
+    if (trailingCommas === '') {
+      // 地址后是描述符，读到下一个不在括号内的逗号为止；末尾逗号留给下一轮跳过
+      let depth = 0
+      while (index < srcset.length) {
+        const char = srcset[index]
+        if (char === '(') {
+          depth += 1
+        } else if (char === ')') {
+          depth = Math.max(0, depth - 1)
+        } else if (char === ',' && depth === 0) {
+          break
+        }
+        index += 1
+      }
+    }
+    const descriptor = srcset.slice(descriptorStart, index).trim()
+    const resolved = resolveImageSrc(url, basePath)
+    if (resolved !== null && resolved !== url) {
+      changed = true
+      candidates.push({ url: resolved, descriptor })
+    } else {
+      candidates.push({ url, descriptor })
+    }
+  }
+  return changed
+    ? candidates
+        .map(({ url, descriptor }) => (descriptor === '' ? url : `${url} ${descriptor}`))
+        .join(', ')
+    : srcset
+}
 
 function rewriteHtmlImages(html: string, basePath?: string): string {
   return html.replace(HTML_IMAGE_TAG, (tag) =>
-    tag.replace(
-      HTML_IMAGE_SRC,
-      (whole, prefix: string, doubleQuoted?: string, singleQuoted?: string, bare?: string) => {
-        const value = doubleQuoted ?? singleQuoted ?? bare
-        const resolved = value === undefined ? null : resolveImageSrc(value, basePath)
-        return resolved === null ? whole : `${prefix}"${resolved}"`
-      }
-    )
+    tag
+      .replace(
+        HTML_IMAGE_SRC,
+        (whole, prefix: string, doubleQuoted?: string, singleQuoted?: string, bare?: string) => {
+          const value = doubleQuoted ?? singleQuoted ?? bare
+          const resolved = value === undefined ? null : resolveImageSrc(value, basePath)
+          return resolved === null ? whole : `${prefix}"${resolved}"`
+        }
+      )
+      .replace(
+        HTML_IMAGE_SRCSET,
+        (whole, prefix: string, doubleQuoted?: string, singleQuoted?: string, bare?: string) => {
+          const value = doubleQuoted ?? singleQuoted ?? bare
+          if (value === undefined) {
+            return whole
+          }
+          const resolved = rewriteSrcset(value, basePath)
+          return resolved === value ? whole : `${prefix}"${resolved}"`
+        }
+      )
   )
 }
 
