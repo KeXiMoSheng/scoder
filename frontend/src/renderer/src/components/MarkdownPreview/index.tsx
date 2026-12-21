@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from '../../lib/markdown'
+import { renderMermaid } from '../../lib/mermaid'
 import { monaco } from '../../lib/monaco'
 import { getActiveThemeId } from '../../lib/theme'
 import { isAbsolutePath, joinPath, normalizePath, pathSeparator } from '../../lib/filePath'
@@ -13,6 +14,16 @@ const REGISTERED_LANGUAGE_IDS = new Set(monaco.languages.getLanguages().map((ite
 const COPY_IDLE_LABEL = '复制代码'
 /** 复制结果反馈（图标）只停留一小段时间，之后恢复成复制图标 */
 const COPY_FEEDBACK_DELAY = 1600
+/** 流式输出时等内容稍微稳定再出图，避免每个 token 都触发一次 Mermaid 布局 */
+const MERMAID_RENDER_DELAY = 120
+/** 单次预览最多缓存多少张图（按主题 + 位置 + 源码区分） */
+const MERMAID_CACHE_LIMIT = 32
+/** 错误信息过长时截断，避免一张图把预览撑满 */
+const MERMAID_ERROR_LIMIT = 2000
+
+type MermaidOutcome = { svg: string } | { error: string }
+
+let nextMermaidScope = 1
 
 /** 按钮由 markdown-it 生成的 HTML 创建、不在 React 树内，只能命令式更新反馈状态 */
 const copyTimers = new WeakMap<HTMLElement, number>()
@@ -40,11 +51,96 @@ function showCopyFeedback(button: HTMLElement, failed: boolean): void {
 
 /** 取代码块原文：着色后 pre 的 textContent 被逐行 <br/> 打断，优先读着色前缓存的 source */
 function readCodeBlockSource(block: HTMLElement): string {
-  const pre = block.querySelector('pre.md-code')
+  // Mermaid 图块复制的是图表源码，与普通代码块共用同一个复制按钮处理函数
+  const pre = block.querySelector('pre.md-code, pre.md-mermaid-source')
   if (!(pre instanceof HTMLElement)) {
     return ''
   }
   return pre.dataset.source ?? pre.textContent ?? ''
+}
+
+/** 记住最近一次出图结果，流式追加后续正文时同一张图不必反复重绘 */
+function rememberMermaidOutcome(
+  cache: Map<string, MermaidOutcome>,
+  key: string,
+  outcome: MermaidOutcome
+): void {
+  cache.delete(key)
+  cache.set(key, outcome)
+  while (cache.size > MERMAID_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) {
+      break
+    }
+    cache.delete(oldest)
+  }
+}
+
+function formatMermaidError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  const message = raw.replace(/\r\n?/g, '\n').trim()
+  const clipped =
+    message.length > MERMAID_ERROR_LIMIT ? `${message.slice(0, MERMAID_ERROR_LIMIT)}…` : message
+  return clipped === '' ? 'Mermaid 渲染失败' : `Mermaid 渲染失败：${clipped}`
+}
+
+/** 把渲染结果写回图表块：成功展示 SVG，失败保留源码并显示错误原因 */
+function applyMermaidOutcome(block: HTMLElement, outcome: MermaidOutcome): void {
+  const diagram = block.querySelector<HTMLElement>('[data-md-mermaid-diagram]')
+  const error = block.querySelector<HTMLElement>('[data-md-mermaid-error]')
+  block.removeAttribute('aria-busy')
+  if ('svg' in outcome) {
+    if (diagram) {
+      diagram.innerHTML = outcome.svg
+    }
+    if (error) {
+      error.textContent = ''
+      error.hidden = true
+    }
+    block.dataset.mermaidState = 'rendered'
+    return
+  }
+  if (diagram) {
+    diagram.replaceChildren()
+  }
+  if (error) {
+    error.textContent = outcome.error
+    error.hidden = false
+  }
+  block.dataset.mermaidState = 'error'
+}
+
+/**
+ * 把内联 Mermaid SVG 转成图片地址，直接复用 ImageLightbox / ImageZoom。
+ * 补上明确的 width / height 让 <img> 获得正确的原始尺寸（Mermaid 根节点默认是 width=100%），
+ * 只去掉 max-width 样式，保留根节点上的主题变量声明，保证放大视图里的配色不变。
+ */
+function mermaidSvgDataUrl(svg: SVGSVGElement): string | null {
+  const viewBox = svg.viewBox.baseVal
+  let width = viewBox?.width ?? 0
+  let height = viewBox?.height ?? 0
+  if (!(width > 0 && height > 0)) {
+    const rect = svg.getBoundingClientRect()
+    width = rect.width
+    height = rect.height
+  }
+  if (!(width > 0 && height > 0)) {
+    return null
+  }
+  const clone = svg.cloneNode(true) as SVGSVGElement
+  clone.setAttribute('width', String(width))
+  clone.setAttribute('height', String(height))
+  clone.style.removeProperty('max-width')
+  if (!clone.hasAttribute('xmlns')) {
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+  }
+  const markup = new XMLSerializer().serializeToString(clone)
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`
+}
+
+function mermaidSvgAlt(svg: SVGSVGElement): string {
+  const title = svg.querySelector(':scope > title')?.textContent?.trim()
+  return title ? `Mermaid 图表：${title}` : 'Mermaid 图表'
 }
 
 function copyCodeBlock(button: HTMLElement): void {
@@ -223,6 +319,9 @@ export default function MarkdownPreview({
     [onScrollContainer]
   )
   const themeId = useActiveThemeId()
+  // 组件级作用域 id：保证同一文档里多张图、以及多个预览实例之间的 SVG id 不冲突
+  const [mermaidScope] = useState(() => nextMermaidScope++)
+  const mermaidCacheRef = useRef(new Map<string, MermaidOutcome>())
   // 点开的正文图片：有值时覆盖整个窗口展示可缩放的查看器
   const [zoomedImage, setZoomedImage] = useState<{ src: string; alt: string } | null>(null)
   // 只有提供了打开回调才把路径标记为可点击，避免无导航能力时出现误导性样式
@@ -254,6 +353,66 @@ export default function MarkdownPreview({
         .catch(() => undefined)
     }
   }, [html, themeId])
+
+  // Mermaid 围栏：懒加载官方 mermaid 后把源码渲染成 SVG；流式输出时先防抖，避免每个 token
+  // 都触发布局。主题变化会重建 DOM 并重新取色，缓存按主题 + 图表位置 + 源码隔离。
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) {
+      return
+    }
+    const blocks = Array.from(container.querySelectorAll<HTMLElement>('[data-md-mermaid-block]'))
+    if (blocks.length === 0) {
+      return
+    }
+    const pending: Array<{ block: HTMLElement; index: number; source: string; key: string }> = []
+    blocks.forEach((block, index) => {
+      const source = block.querySelector<HTMLElement>('.md-mermaid-source')?.textContent ?? ''
+      const key = `${themeId}\u0000${index}\u0000${source}`
+      const cached = mermaidCacheRef.current.get(key)
+      if (cached !== undefined) {
+        applyMermaidOutcome(block, cached)
+        return
+      }
+      pending.push({ block, index, source, key })
+    })
+    if (pending.length === 0) {
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void (async (): Promise<void> => {
+        for (const { block, index, source, key } of pending) {
+          if (cancelled) {
+            return
+          }
+          if (!block.isConnected) {
+            continue
+          }
+          try {
+            const svg = await renderMermaid(source, `md-mermaid-${mermaidScope}-${index}`, block)
+            if (cancelled || !block.isConnected) {
+              continue
+            }
+            const outcome: MermaidOutcome = { svg }
+            rememberMermaidOutcome(mermaidCacheRef.current, key, outcome)
+            applyMermaidOutcome(block, outcome)
+          } catch (error) {
+            if (cancelled || !block.isConnected) {
+              continue
+            }
+            const outcome: MermaidOutcome = { error: formatMermaidError(error) }
+            rememberMermaidOutcome(mermaidCacheRef.current, key, outcome)
+            applyMermaidOutcome(block, outcome)
+          }
+        }
+      })()
+    }, MERMAID_RENDER_DELAY)
+    return (): void => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [html, themeId, mermaidScope])
 
   // 行内代码/裸文本只是“形态像路径”的候选，用宿主真实文件校验后才显示为可点击；
   // Markdown 链接是显式导航语义，不做存在性限制。主题切换会重建 DOM，因此依赖 themeId。
@@ -327,6 +486,16 @@ export default function MarkdownPreview({
       event.preventDefault()
       copyCodeBlock(copyButton)
       return
+    }
+    // Mermaid 图表复用图片查看器：缩放、拖动与双击复位行为与正文图片一致
+    const mermaidSvg = target.closest<SVGSVGElement>('.md-mermaid-diagram > svg')
+    if (mermaidSvg && target.closest('a') === null) {
+      const src = mermaidSvgDataUrl(mermaidSvg)
+      if (src !== null) {
+        event.preventDefault()
+        setZoomedImage({ src, alt: mermaidSvgAlt(mermaidSvg) })
+        return
+      }
     }
     // 正文图片先放大查看；包在链接里的图片仍按链接语义处理（如徽章指向主页）
     const image = target.closest('img')

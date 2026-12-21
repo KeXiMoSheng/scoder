@@ -213,11 +213,46 @@ const CHEVRON_ICON = iconMarkup(ChevronDown, 'md-code-chevron')
 const COPY_ICON = iconMarkup(Files, '')
 const CHECK_ICON = iconMarkup(Check, '')
 
+const COPY_BUTTON_MARKUP =
+  '<button type="button" class="md-code-copy" data-md-code-copy ' +
+  'title="复制代码" aria-label="复制代码">' +
+  `<span class="md-code-icon" data-md-icon="copy">${COPY_ICON}</span>` +
+  `<span class="md-code-icon" data-md-icon="check">${CHECK_ICON}</span>` +
+  '</button>'
+
+// Mermaid 围栏：由 MarkdownPreview 用官方 mermaid 异步替换成 SVG。
+// 出图前 / 语法出错时保留源码，复制按钮也始终读取源码文本。
+function renderMermaidFence(token: Token): string {
+  const lineAttr = token.map === null ? '' : ` data-md-source-line="${token.map[0] + 1}"`
+  return (
+    `<div class="md-code-block md-mermaid-block" data-md-mermaid-block ` +
+    `data-mermaid-state="pending" aria-busy="true"${lineAttr}>` +
+    '<div class="md-code-bar">' +
+    '<span class="md-code-lang md-mermaid-lang">mermaid</span>' +
+    COPY_BUTTON_MARKUP +
+    '</div>' +
+    '<div class="md-mermaid">' +
+    `<pre class="md-mermaid-source">${md.utils.escapeHtml(token.content)}</pre>` +
+    '<div class="md-mermaid-diagram" data-md-mermaid-diagram></div>' +
+    '</div>' +
+    '<p class="md-mermaid-error" data-md-mermaid-error role="alert" hidden></p>' +
+    '</div>\n'
+  )
+}
+
+/** 围栏语言标识（去掉 info string 里的附加参数） */
+function fenceLanguage(info: string): string {
+  return (info.trim().split(/\s+/)[0] ?? '').toLowerCase()
+}
+
 // 代码块：语言标识转成 Monaco 语言 id，正文直接作为 pre 的文本节点。
 // 预览侧用 monaco.editor.colorizeElement 着色，而该 API 只读取元素的第一个文本子节点，
 // 因此不能再套一层 <code>；工具条（语言名 + 复制）必须放在 pre 之外，否则会被着色结果覆写
 md.renderer.rules.fence = (tokens, idx) => {
   const token = tokens[idx]
+  if (fenceLanguage(token.info) === 'mermaid') {
+    return renderMermaidFence(token)
+  }
   const language = resolveMarkdownLanguage(token.info)
   const languageAttr = language ? ` data-lang="${md.utils.escapeHtml(language)}"` : ''
   const label = language && language !== 'plaintext' ? language : 'text'
@@ -228,11 +263,7 @@ md.renderer.rules.fence = (tokens, idx) => {
     '<div class="md-code-bar">' +
     '<button type="button" class="md-code-lang" data-md-code-toggle aria-expanded="true" ' +
     `title="收起代码块"><span>${md.utils.escapeHtml(label)}</span>${CHEVRON_ICON}</button>` +
-    '<button type="button" class="md-code-copy" data-md-code-copy ' +
-    'title="复制代码" aria-label="复制代码">' +
-    `<span class="md-code-icon" data-md-icon="copy">${COPY_ICON}</span>` +
-    `<span class="md-code-icon" data-md-icon="check">${CHECK_ICON}</span>` +
-    '</button>' +
+    COPY_BUTTON_MARKUP +
     '</div>' +
     `<pre class="md-code"${languageAttr}>${md.utils.escapeHtml(token.content)}</pre>` +
     '</div>\n'

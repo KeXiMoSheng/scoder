@@ -526,6 +526,59 @@ body.is-resizing-row * {
   display: none;
 }
 
+/* Mermaid 图表：图块沿用代码块容器与工具条，出图前 / 出错时以源码作为回退 */
+.markdown-content .md-mermaid-lang {
+  cursor: default;
+}
+
+.markdown-content .md-mermaid-lang:hover {
+  background: transparent;
+  color: inherit;
+}
+
+.markdown-content .md-mermaid {
+  padding: 12px 14px;
+  overflow-x: auto;
+}
+
+.markdown-content .md-mermaid-source {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre;
+}
+
+.markdown-content .md-mermaid-diagram {
+  display: none;
+  justify-content: center;
+}
+
+.markdown-content .md-mermaid-diagram > svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  cursor: zoom-in;
+}
+
+.markdown-content .md-mermaid-block[data-mermaid-state='rendered'] .md-mermaid-source {
+  display: none;
+}
+
+.markdown-content .md-mermaid-block[data-mermaid-state='rendered'] .md-mermaid-diagram {
+  display: flex;
+}
+
+.markdown-content .md-mermaid-error {
+  margin: 0;
+  padding: 0 14px 12px;
+  color: var(--error);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* AI 变更审查：遵循 Git diff 的红删/绿增约定，与 Monaco 主题的插入/删除色解耦 */
 .ai-diff-surface .monaco-editor .line-insert,
 .ai-diff-surface .monaco-editor .char-insert {
