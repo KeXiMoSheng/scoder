@@ -218,7 +218,19 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
 
   emit({ type: 'turn-start', sessionId: request.sessionId, turn })
   await sessions.record(request.cwd, request.sessionId, [
-    { type: 'turn/start', data: { turn, cwd: request.cwd, modelConfigId: request.modelConfigId } },
+    {
+      type: 'turn/start',
+      data: {
+        turn,
+        cwd: request.cwd,
+        modelConfigId: request.modelConfigId,
+        // 子智能体沿用父级同一份模型配置：把调用设置快照随轮次落盘，
+        // 之后改配置也不会改变历史会话与子会话的窗口口径。
+        modelName: model.modelName,
+        contextWindow: model.contextWindow,
+        reasoningEffort: model.reasoningEffort
+      }
+    },
     {
       type: 'user/message',
       data: {

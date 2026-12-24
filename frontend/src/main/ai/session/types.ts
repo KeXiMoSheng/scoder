@@ -73,8 +73,22 @@ export type StoredTurnEndReason = AiTurnEndReason | 'interrupted'
 export interface SessionEventMap {
   /** 会话标题变更；取最后一条作为当前标题，auto 表示仍由自动流程管理（默认名/模型润色） */
   'session/title': { title: string; auto: boolean }
-  /** 一轮对话开始：cwd 与模型记在这里，同一会话换过项目也能追溯 */
-  'turn/start': { turn: number; cwd: string; modelConfigId: number }
+  /**
+   * 一轮对话开始：cwd 与模型记在这里，同一会话换过项目也能追溯。
+   * 模型调用设置同时保存一份快照：上下文窗口只用于本地用量与压缩口径，
+   * 推理强度会随请求发出；模型配置之后被改掉或删除时，历史会话仍按当时的值展示。
+   */
+  'turn/start': {
+    turn: number
+    cwd: string
+    modelConfigId: number
+    /** 当时使用的模型名 */
+    modelName?: string
+    /** 当时的上下文窗口（token） */
+    contextWindow?: number
+    /** 当时的推理强度（reasoning_effort） */
+    reasoningEffort?: string
+  }
   /**
    * 用户输入（含文本、附件与图片引用）。
    * steering 表示这条输入是生成过程中插进来的：它落在某一轮内部，

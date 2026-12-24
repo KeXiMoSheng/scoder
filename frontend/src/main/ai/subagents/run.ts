@@ -37,6 +37,7 @@ import {
 export interface SubagentParent {
   readonly cwd: string
   readonly sessionId: string
+  /** 父级模型连接快照：子智能体沿用同一份模型名、窗口与推理强度 */
   readonly model: OpenAiConfig
   readonly modelConfigId: number
   readonly fs: FileSystemService
@@ -46,6 +47,16 @@ export interface SubagentParent {
    * 子级的流式事件不进入父级对话：父级只应看到一条工具结果。
    */
   readonly notifyFilesChanged?: (paths: readonly string[]) => void
+}
+
+/**
+ * 子智能体沿用的模型连接：与主智能体同一份模型配置，包括
+ * `contextWindow`（本地用量与压缩口径）和 `reasoningEffort`（随请求发送的推理强度）。
+ * 复制一份快照而不是共享对象：父级之后换配置或修改对象都不影响已在执行的子级。
+ * 与 deepseek-harness 的 `resolveChildAgentOptions` 同构——子级默认继承父级模型路由与 effort。
+ */
+export function inheritSubagentModel(parent: OpenAiConfig): OpenAiConfig {
+  return { ...parent }
 }
 
 /** 执行一次子智能体需要的协作对象（真实运行时由 runtime.ts 装配，测试可直接注入） */

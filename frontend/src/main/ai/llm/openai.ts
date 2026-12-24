@@ -330,7 +330,10 @@ function rejectsReasoningEffort(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false
   }
-  return /HTTP (400|422)/.test(error.message) && /reasoning(?:_effort)?/i.test(error.message)
+  // 只认「推理强度参数」本身：DeepSeek 带 tools 时缺 reasoning_content 的报错
+  // 也含 reasoning 字样，若一并命中会误删 reasoning_effort 并重试，
+  // 网关侧就会看到一条没有推理强度的请求（还白白多打一次上游）。
+  return /HTTP (400|422)/.test(error.message) && /reasoning[_\s.-]?effort/i.test(error.message)
 }
 
 /**

@@ -19,7 +19,13 @@ import type { RunTurnOptions } from '../loop/agentLoop'
 import type { SessionStore } from '../session/store'
 import type { ToolContext, ToolRegistry } from '../tools/registry'
 import type { SubagentSettlement } from './notice'
-import { executeSubagentTask, prepareSubagent, type SubagentDeps, type SubagentParent } from './run'
+import {
+  executeSubagentTask,
+  inheritSubagentModel,
+  prepareSubagent,
+  type SubagentDeps,
+  type SubagentParent
+} from './run'
 import type { SubagentActivation, SubagentTask } from './task'
 
 /** 管理器依赖：由 runtime.ts 注入真实实现，冒烟测试可注入假执行器 */
@@ -146,7 +152,7 @@ export class SubagentManager {
     const parent: SubagentParent = {
       cwd: ctx.cwd,
       sessionId: ctx.sessionId,
-      model: ctx.model,
+      model: inheritSubagentModel(ctx.model),
       modelConfigId: ctx.modelConfigId,
       fs: ctx.fs,
       signal: childController.signal,

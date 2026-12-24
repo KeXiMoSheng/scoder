@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { ChangeSnapshotStore } from '../src/main/ai/changes/snapshots'
 import { LocalFileSystem } from '../src/main/ai/fs/service'
 import { ObservationStore } from '../src/main/ai/fs/observation'
+import { streamChat, type OpenAiConfig } from '../src/main/ai/llm/openai'
 import type { RunTurnOptions } from '../src/main/ai/loop/agentLoop'
 import { runTurn } from '../src/main/ai/loop/agentLoop'
 import { PendingInbox } from '../src/main/ai/loop/inbox'
@@ -165,17 +166,28 @@ function checkNoticeInbox(): void {
 /** 本机假模型：任何请求都回一段固定答复，并记录系统提示与工具清单 */
 async function fakeModel(): Promise<{
   baseUrl: string
-  requests: { messages: { role: string; content: unknown }[]; tools: string[] }[]
+  requests: {
+    messages: { role: string; content: unknown }[]
+    tools: string[]
+    body: Record<string, unknown>
+  }[]
   close: () => void
 }> {
-  const requests: { messages: { role: string; content: unknown }[]; tools: string[] }[] = []
+  const requests: {
+    messages: { role: string; content: unknown }[]
+    tools: string[]
+    body: Record<string, unknown>
+  }[] = []
   const server = createServer((request, response) => {
     let body = ''
     request.on('data', (chunk: Buffer) => {
       body += chunk.toString('utf8')
     })
     request.on('end', () => {
-      let payload: { messages?: unknown[]; tools?: { function?: { name?: unknown } }[] } = {}
+      let payload: Record<string, unknown> & {
+        messages?: unknown[]
+        tools?: { function?: { name?: unknown } }[]
+      } = {}
       try {
         payload = JSON.parse(body) as typeof payload
       } catch {
@@ -185,7 +197,7 @@ async function fakeModel(): Promise<{
         .map((tool) => tool.function?.name)
         .filter((name): name is string => typeof name === 'string')
       const messages = (payload.messages ?? []) as { role: string; content: unknown }[]
-      requests.push({ messages, tools })
+      requests.push({ messages, tools, body: payload })
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       response.write(
         `data: ${JSON.stringify({ choices: [{ delta: { content: '子智能体答复：a.ts 只有一行示例。' } }] })}\n\n`
@@ -254,6 +266,14 @@ async function checkRealRun(): Promise<void> {
 
     const childEvents = await childSessions.events(project, outcome.sessionId)
     assert(childEvents.length > 0, '子会话日志写在独立的子代理仓库里')
+    const turnStart = childEvents.find((event) => event.type === 'turn/start')
+    assert(
+      turnStart?.type === 'turn/start' &&
+        turnStart.data.contextWindow === 8000 &&
+        turnStart.data.reasoningEffort === 'low' &&
+        turnStart.data.modelName === 'fake-model',
+      '子会话日志快照记录继承的上下文窗口、推理强度与模型名'
+    )
     const history = await childSessions.history(project, outcome.sessionId)
     assert(
       history[0]?.role === 'user' && String(history[0].content).includes('子任务：核对示例模块'),
@@ -270,6 +290,11 @@ async function checkRealRun(): Promise<void> {
 
     const childRequest = model.requests[0]
     assert(childRequest !== undefined, '子智能体确实发起了模型请求')
+    assert(
+      childRequest.body.reasoning_effort === 'low',
+      '子智能体请求沿用父级推理强度（reasoning_effort）'
+    )
+    assert(childRequest.body.model === 'fake-model', '子智能体请求沿用父级模型名')
     const system = String(childRequest.messages[0]?.content ?? '')
     assert(system.includes('你是 scoder 里的子智能体'), '子级系统提示使用子智能体角色')
     assert(system.includes('子智能体的交付规则'), '子级系统提示包含交付规则')
@@ -289,6 +314,102 @@ async function checkRealRun(): Promise<void> {
   } finally {
     model.close()
     await rm(root, { recursive: true, force: true })
+  }
+}
+
+/**
+ * 推理强度降级只按真正的参数错误触发：
+ * - DeepSeek 缺 reasoning_content 的报错不能被误判成 reasoning_effort 不支持；
+ * - 供应商明确拒绝 reasoning_effort 时，仍应去掉它重试一次。
+ */
+async function checkReasoningEffortFallback(): Promise<void> {
+  const bodies: Record<string, unknown>[] = []
+  let stage: 'content-error' | 'effort-error' = 'content-error'
+  const server = createServer((request, response) => {
+    let raw = ''
+    request.on('data', (chunk: Buffer) => {
+      raw += chunk.toString('utf8')
+    })
+    request.on('end', () => {
+      let payload: Record<string, unknown> = {}
+      try {
+        payload = JSON.parse(raw) as Record<string, unknown>
+      } catch {
+        // 空请求体按空对象处理
+      }
+      bodies.push(payload)
+      if (stage === 'content-error') {
+        response.writeHead(400, { 'Content-Type': 'application/json' })
+        response.end(
+          JSON.stringify({
+            error: {
+              message: 'Missing reasoning_content field in the assistant message at index 1'
+            }
+          })
+        )
+        return
+      }
+      if (bodies.length === 1) {
+        response.writeHead(400, { 'Content-Type': 'application/json' })
+        response.end(
+          JSON.stringify({ error: { message: 'Unsupported parameter: reasoning_effort' } })
+        )
+        return
+      }
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' } }] })}\n\n`)
+      response.write('data: [DONE]\n\n')
+      response.end()
+    })
+  })
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const port = (server.address() as AddressInfo).port
+  const config: OpenAiConfig = {
+    baseUrl: `http://127.0.0.1:${port}`,
+    apiKey: 'test',
+    modelName: 'fake-model',
+    contextWindow: 8000,
+    reasoningEffort: 'low'
+  }
+  try {
+    let failed = false
+    try {
+      for await (const _delta of streamChat(
+        config,
+        [{ role: 'user', content: 'hi' }],
+        [],
+        new AbortController().signal
+      )) {
+        // reasoning_content 报错应直接抛出，不会进入成功流
+      }
+    } catch {
+      failed = true
+    }
+    assert(failed, 'reasoning_content 错误直接上报')
+    assert(bodies.length === 1, 'reasoning_content 错误不触发 reasoning_effort 降级重试')
+    assert(bodies[0]?.reasoning_effort === 'low', '首次请求带父级推理强度')
+
+    stage = 'effort-error'
+    bodies.length = 0
+    let text = ''
+    for await (const delta of streamChat(
+      config,
+      [{ role: 'user', content: 'hi' }],
+      [],
+      new AbortController().signal
+    )) {
+      text += delta.text ?? ''
+    }
+    assert(text === 'ok', '供应商明确拒绝 reasoning_effort 后去掉它重试成功')
+    assert(bodies.length === 2, 'reasoning_effort 被拒绝时只降级重试一次')
+    assert(
+      bodies[0]?.reasoning_effort === 'low' && !('reasoning_effort' in (bodies[1] ?? {})),
+      '降级后的重试不再发送 reasoning_effort'
+    )
+  } finally {
+    server.close()
   }
 }
 
@@ -836,6 +957,7 @@ async function main(): Promise<void> {
   checkChildRegistry()
   checkPrompts()
   checkNoticeInbox()
+  await checkReasoningEffortFallback()
   await checkRealRun()
   await checkTeamDisabled()
   await checkDepthGuard()

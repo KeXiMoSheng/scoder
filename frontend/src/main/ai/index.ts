@@ -1086,15 +1086,23 @@ async function startTurn(options: {
  * 重开会话时用量面板要按同一口径展示；模型被删除或读取失败时退回默认值。
  */
 function sessionContextWindow(events: readonly SessionEvent[]): number {
-  const modelConfigId = latestModelConfigId(events)
-  if (modelConfigId === null) {
-    return DEFAULT_CONTEXT_WINDOW
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event.type !== 'turn/start') {
+      continue
+    }
+    // 新日志带调用设置快照：直接按当时窗口展示，不受模型配置后续改动影响
+    if (typeof event.data.contextWindow === 'number' && event.data.contextWindow > 0) {
+      return event.data.contextWindow
+    }
+    // 旧日志只有 modelConfigId，按模型配置现读
+    try {
+      return findModelConfigById(event.data.modelConfigId).contextWindow
+    } catch {
+      return DEFAULT_CONTEXT_WINDOW
+    }
   }
-  try {
-    return findModelConfigById(modelConfigId).contextWindow
-  } catch {
-    return DEFAULT_CONTEXT_WINDOW
-  }
+  return DEFAULT_CONTEXT_WINDOW
 }
 
 /** 会话最近一次请求所用模型的配置主键；还没有跑过对话时返回 null */
