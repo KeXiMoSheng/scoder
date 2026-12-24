@@ -2,7 +2,7 @@
  * 后台子智能体管理器：委派立即返回，子会话异步执行，结束后把结果作为通知交回父会话。
  *
  * 与 deepseek-harness 的 activation 同构的最小实现：
- * - 每棵委派树共享并发容量（默认 8）；
+ * - 每棵委派树共享并发容量（默认 8，可在 AI 设置调整）；
  * - 名字按父会话递增（agent-1…），只在模型与界面上做引用；
  * - 子智能体在独立会话里跑完整一轮，父级只拿最终答复与改动文件；
  * - 结算回调由主进程 AI 服务注入：父级还在执行就插进下一步，空闲就唤醒新一轮。
@@ -22,9 +22,6 @@ import type { SubagentSettlement } from './notice'
 import { executeSubagentTask, prepareSubagent, type SubagentDeps, type SubagentParent } from './run'
 import type { SubagentActivation, SubagentTask } from './task'
 
-/** 同一棵委派树最多同时运行的子智能体数量（与 deepseek-harness 默认一致） */
-export const MAX_ACTIVE_SUBAGENTS = 8
-
 /** 管理器依赖：由 runtime.ts 注入真实实现，冒烟测试可注入假执行器 */
 export interface SubagentManagerDeps {
   readonly registry: ToolRegistry
@@ -35,7 +32,7 @@ export interface SubagentManagerDeps {
   readonly getSettings: () => AiRuntimeSettings
   /** 允许的最大委派深度，缺省 1 */
   readonly maxDepth?: number
-  /** 同一棵委派树的并发上限，缺省 8 */
+  /** 同一棵委派树的并发上限；缺省读设置里的 maxActiveSubagents（默认 8） */
   readonly maxConcurrency?: number
 }
 
@@ -160,7 +157,8 @@ export class SubagentManager {
     const prepared = prepareSubagent(parent, this.deps.maxDepth)
     const root = prepared.frame.rootSessionId
     const active = this.active.get(root) ?? new Set<ChildRun>()
-    const limit = this.deps.maxConcurrency ?? MAX_ACTIVE_SUBAGENTS
+    const settings = this.deps.getSettings()
+    const limit = this.deps.maxConcurrency ?? settings.maxActiveSubagents
     if (active.size >= limit) {
       throw new Error(
         `同时运行的子智能体已达上限（${limit}）：等已有子智能体完成后再委派，或让它们分别完成不同的任务`
@@ -202,7 +200,7 @@ export class SubagentManager {
       changes: this.deps.changes,
       registry: this.deps.registry,
       runTurn: this.deps.runTurn,
-      settings: this.deps.getSettings(),
+      settings,
       ...(ctx.mcpServers === undefined ? {} : { mcpServers: ctx.mcpServers }),
       onEvent: (event) => {
         this.publish({

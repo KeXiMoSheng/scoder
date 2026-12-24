@@ -71,6 +71,11 @@ function coerceSettings(input: unknown): AiRuntimeSettings {
   return {
     maxSteps: clampInteger(record.maxSteps, AI_RUNTIME_LIMITS.maxSteps, defaults.maxSteps),
     maxRounds: clampInteger(record.maxRounds, AI_RUNTIME_LIMITS.maxRounds, defaults.maxRounds),
+    maxActiveSubagents: clampInteger(
+      record.maxActiveSubagents,
+      AI_RUNTIME_LIMITS.maxActiveSubagents,
+      defaults.maxActiveSubagents
+    ),
     repeatRemindThresholds: Array.isArray(record.repeatRemindThresholds)
       ? sanitizeThresholds(record.repeatRemindThresholds, stop)
       : [...defaults.repeatRemindThresholds],
@@ -109,6 +114,11 @@ function requireSettings(input: unknown): AiRuntimeSettings {
   const record = input as Record<string, unknown>
   const maxSteps = requireInteger(record.maxSteps, '每段步数', AI_RUNTIME_LIMITS.maxSteps)
   const maxRounds = requireInteger(record.maxRounds, '最多续接段数', AI_RUNTIME_LIMITS.maxRounds)
+  const maxActiveSubagents = requireInteger(
+    record.maxActiveSubagents,
+    '并行子智能体上限',
+    AI_RUNTIME_LIMITS.maxActiveSubagents
+  )
   const stop = requireInteger(
     record.repeatStopThreshold,
     '重复中止次数',
@@ -134,6 +144,7 @@ function requireSettings(input: unknown): AiRuntimeSettings {
   return {
     maxSteps,
     maxRounds,
+    maxActiveSubagents,
     repeatRemindThresholds: [...new Set(thresholds)].sort((left, right) => left - right),
     repeatStopThreshold: stop
   }

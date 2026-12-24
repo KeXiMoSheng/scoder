@@ -196,7 +196,7 @@ export async function runTurn(options: RunTurnOptions): Promise<AiTurnEndReason>
     memory,
     skills,
     commands.invoked,
-    subagentPromptContext(registry, teamEnabled)
+    subagentPromptContext(registry, teamEnabled, options.settings.maxActiveSubagents)
   )
   // 文本模型不下发 read_image：工具列表里没有它，模型就不会为一次注定失败的调用付费
   const tools = toOpenAiTools(

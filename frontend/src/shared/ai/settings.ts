@@ -9,6 +9,8 @@ export interface AiRuntimeSettings {
   maxSteps: number
   /** 一次对话最多自动续接多少段，到顶停止 */
   maxRounds: number
+  /** 同一根会话同时后台运行的子智能体上限 */
+  maxActiveSubagents: number
   /** 连续重复调用的提醒次数；空数组表示不提醒 */
   repeatRemindThresholds: number[]
   /** 连续重复到这个次数强制中止本轮 */
@@ -19,6 +21,7 @@ export interface AiRuntimeSettings {
 export const DEFAULT_AI_RUNTIME_SETTINGS: AiRuntimeSettings = {
   maxSteps: 24,
   maxRounds: 256,
+  maxActiveSubagents: 8,
   repeatRemindThresholds: [3, 5, 8],
   repeatStopThreshold: 10
 }
@@ -27,6 +30,8 @@ export const DEFAULT_AI_RUNTIME_SETTINGS: AiRuntimeSettings = {
 export const AI_RUNTIME_LIMITS = {
   maxSteps: { min: 1, max: 200 },
   maxRounds: { min: 1, max: 1000 },
+  // 不设人为并发上限，实际可用量由系统资源决定
+  maxActiveSubagents: { min: 1, max: Number.MAX_SAFE_INTEGER },
   repeatStopThreshold: { min: 2, max: 50 }
 } as const
 

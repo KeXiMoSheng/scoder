@@ -93,9 +93,10 @@ function checkPrompts(): void {
     { vision: false },
     DEFAULT_MEMORY_CONTEXT,
     [],
-    { role: 'root', depth: 0, maxDepth: 1, canDelegate: true }
+    { role: 'root', depth: 0, maxDepth: 1, maxActiveSubagents: 8, canDelegate: true }
   )
   assert(root.includes('委派子智能体的规则'), '根 agent 看到委派规则')
+  assert(root.includes('最多同时运行 8 个子智能体'), '委派规则告诉模型当前并发上限')
   assert(root.includes('子智能体看不到本会话历史'), '委派规则讲清 prompt 必须自包含')
   assert(root.includes('后台独立执行'), '委派规则说明子智能体在后台运行')
   assert(root.includes('同一条 assistant 消息'), '委派规则引导把独立任务放同一条消息并行发出')
@@ -108,7 +109,7 @@ function checkPrompts(): void {
     { vision: false },
     DEFAULT_MEMORY_CONTEXT,
     [],
-    { role: 'child', depth: 1, maxDepth: 1, canDelegate: false }
+    { role: 'child', depth: 1, maxDepth: 1, maxActiveSubagents: 8, canDelegate: false }
   )
   assert(child.includes('你是 scoder 里的子智能体'), '子智能体使用子级角色段')
   assert(child.includes('子智能体的交付规则'), '子智能体看到交付规则')
@@ -117,6 +118,21 @@ function checkPrompts(): void {
 
   const plain = buildSystemPrompt('/workspace/demo', 'linux')
   assert(!plain.includes('子智能体'), '没有委派工具时提示词不出现子智能体段落')
+
+  const configured = buildSystemPrompt(
+    '/workspace/demo',
+    'linux',
+    [],
+    { vision: false },
+    DEFAULT_MEMORY_CONTEXT,
+    [],
+    { role: 'root', depth: 0, maxDepth: 1, maxActiveSubagents: 3, canDelegate: true }
+  )
+  assert(
+    configured.includes('最多同时运行 3 个子智能体') &&
+      !configured.includes('最多同时运行 8 个子智能体'),
+    '委派规则里的并发上限跟随设置变化'
+  )
 }
 
 /** 收件箱的通知队列：单独存放、不占用户待发行，轮末独立接续下一轮 */
@@ -779,6 +795,38 @@ async function checkManagerBackground(): Promise<void> {
     assert(overLimit.includes('上限'), '超过并发上限时明确拒绝')
     limitedGate.resolve()
     await waitFor(() => limitedSettled.length === 1)
+
+    const configuredGate = Promise.withResolvers<void>()
+    const configuredSettled: SubagentSettlement[] = []
+    const configured = new SubagentManager({
+      ...deps,
+      getSettings: () => ({ ...DEFAULT_AI_RUNTIME_SETTINGS, maxActiveSubagents: 1 }),
+      runTurn: async (options: RunTurnOptions): Promise<AiTurnEndReason> => {
+        await configuredGate.promise
+        options.emit({ type: 'text-delta', text: '完成' })
+        return 'done'
+      }
+    })
+    const configuredCtx: ToolContext = {
+      ...ctx,
+      sessionId: 'session-configured',
+      onSubagentSettled: (settlement) => configuredSettled.push(settlement)
+    }
+    configured.start(
+      normalizeSubagentTask({ description: '占满容量', prompt: '做一件事' }),
+      configuredCtx
+    )
+    const configuredOver = await rejection(
+      Promise.resolve().then(() =>
+        configured.start(
+          normalizeSubagentTask({ description: '超额任务', prompt: '再做一件事' }),
+          configuredCtx
+        )
+      )
+    )
+    assert(configuredOver.includes('上限（1）'), '并发上限按设置里的 maxActiveSubagents 生效')
+    configuredGate.resolve()
+    await waitFor(() => configuredSettled.length === 1)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

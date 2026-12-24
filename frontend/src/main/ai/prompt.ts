@@ -48,6 +48,8 @@ export interface DelegationPromptContext {
   depth: number
   /** 允许的最大委派深度 */
   maxDepth: number
+  /** 同一棵委派树最多同时运行的子智能体数量（当前设置值） */
+  maxActiveSubagents: number
   /** 当前 agent 是否还能继续委派（工具可用且未到上限） */
   canDelegate: boolean
 }
@@ -76,7 +78,7 @@ export function buildSystemPrompt(
 ): string {
   const sections = [roleSection(cwd, delegation), environmentSection(platform), planSection()]
   if (delegation?.role === 'root' && delegation.canDelegate) {
-    sections.push(delegationSection())
+    sections.push(delegationSection(delegation.maxActiveSubagents))
   }
   sections.push(
     delegation?.role === 'child' ? childReportSection(delegation) : questionSection(),
@@ -121,17 +123,18 @@ function roleSection(cwd: string, delegation?: DelegationPromptContext): string 
  * 委派规则：只在根 agent 有 subagent 工具时出现。
  * 讲清「交给谁、怎么写任务、结果要不要审查」，其余细节留给工具描述。
  */
-function delegationSection(): string {
+function delegationSection(maxActiveSubagents: number): string {
   return [
     '委派子智能体的规则：',
-    '1. 值得交出去的：范围明确、可以独立完成的调研、审查或单点实现；依赖本会话上下文、需要用户拍板，或一两步就能做完的事自己做。',
-    '2. prompt 必须自包含：子智能体看不到本会话历史，写清目标、相关文件、验收标准与限制，不要用「按上面的计划做」这类指代历史的说法。',
-    '3. 委派立即返回，子智能体在后台独立执行：互不依赖的任务放在同一条 assistant 消息里一起发出（多个 subagent 调用），它们会同时运行；发出后继续做你能独立推进的工作。',
-    '4. 只等子智能体结果时不要轮询、不要用 bash sleep，直接结束本轮；它完成后会发来一条「后台子智能体已完成」的通知并唤醒下一轮。拿到完成所需的结果前不要向用户宣称任务已经做完。',
-    '5. 多个子智能体共享同一个工作区：让它们分别改互不重叠的文件，或把并行任务限定为只读调研 / 审查；最终合并、看 diff 与跑测试由你负责。',
-    '6. 它改的文件不进入本轮的「本轮改动」diff：收到通知后自己看 diff、跑相关测试，再向用户汇报。',
-    '7. 子智能体不能向用户提问：需要用户决定的选择留给自己用 ask_user_question。',
-    '8. 它的答复是输入而不是结论：与代码、测试冲突时以实际结果为准，必要时自己补齐或重做。'
+    `1. 并发上限：同一棵委派树下最多同时运行 ${maxActiveSubagents} 个子智能体（嵌套委派共享这份容量）；达到上限后再委派会被拒绝，等已有子智能体完成后再继续。`,
+    '2. 值得交出去的：范围明确、可以独立完成的调研、审查或单点实现；依赖本会话上下文、需要用户拍板，或一两步就能做完的事自己做。',
+    '3. prompt 必须自包含：子智能体看不到本会话历史，写清目标、相关文件、验收标准与限制，不要用「按上面的计划做」这类指代历史的说法。',
+    '4. 委派立即返回，子智能体在后台独立执行：互不依赖的任务放在同一条 assistant 消息里一起发出（多个 subagent 调用），它们会同时运行；发出后继续做你能独立推进的工作。',
+    '5. 只等子智能体结果时不要轮询、不要用 bash sleep，直接结束本轮；它完成后会发来一条「后台子智能体已完成」的通知并唤醒下一轮。拿到完成所需的结果前不要向用户宣称任务已经做完。',
+    '6. 多个子智能体共享同一个工作区：让它们分别改互不重叠的文件，或把并行任务限定为只读调研 / 审查；最终合并、看 diff 与跑测试由你负责。',
+    '7. 它改的文件不进入本轮的「本轮改动」diff：收到通知后自己看 diff、跑相关测试，再向用户汇报。',
+    '8. 子智能体不能向用户提问：需要用户决定的选择留给自己用 ask_user_question。',
+    '9. 它的答复是输入而不是结论：与代码、测试冲突时以实际结果为准，必要时自己补齐或重做。'
   ].join('\n')
 }
 
@@ -149,7 +152,9 @@ function childReportSection(delegation: DelegationPromptContext): string {
     '5. 信息不足或超出权限时直接说明缺什么，不要编造结果。'
   ]
   if (delegation.canDelegate) {
-    rules.push('6. 需要独立调研时还可以再委派子智能体，但优先自己完成，不要把整个任务原样转包。')
+    rules.push(
+      `6. 需要独立调研时还可以再委派子智能体（同一棵委派树最多同时运行 ${delegation.maxActiveSubagents} 个），但优先自己完成，不要把整个任务原样转包。`
+    )
   }
   return rules.join('\n')
 }

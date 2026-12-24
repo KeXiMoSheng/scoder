@@ -18,6 +18,7 @@ import type { ChangeEvent, FormEvent } from 'react'
 interface FormState {
   maxSteps: string
   maxRounds: string
+  maxActiveSubagents: string
   repeatRemindThresholds: string
   repeatStopThreshold: string
 }
@@ -27,6 +28,7 @@ function toForm(settings: AiRuntimeSettings): FormState {
   return {
     maxSteps: String(settings.maxSteps),
     maxRounds: String(settings.maxRounds),
+    maxActiveSubagents: String(settings.maxActiveSubagents),
     repeatRemindThresholds: formatRemindThresholds(settings.repeatRemindThresholds),
     repeatStopThreshold: String(settings.repeatStopThreshold)
   }
@@ -41,6 +43,14 @@ function parseForm(form: FormState): AiRuntimeSettings | string {
   const maxRounds = parseInteger(form.maxRounds, '最多续接段数', AI_RUNTIME_LIMITS.maxRounds)
   if (typeof maxRounds === 'string') {
     return maxRounds
+  }
+  const maxActiveSubagents = parseInteger(
+    form.maxActiveSubagents,
+    '并行子智能体上限',
+    AI_RUNTIME_LIMITS.maxActiveSubagents
+  )
+  if (typeof maxActiveSubagents === 'string') {
+    return maxActiveSubagents
   }
   const stop = parseInteger(
     form.repeatStopThreshold,
@@ -63,6 +73,7 @@ function parseForm(form: FormState): AiRuntimeSettings | string {
   return {
     maxSteps,
     maxRounds,
+    maxActiveSubagents,
     repeatRemindThresholds: thresholds,
     repeatStopThreshold: stop
   }
@@ -172,7 +183,7 @@ export default function AiSettings(): React.JSX.Element {
       <div>
         <h1 className="text-lg font-semibold text-fg">AI 助手</h1>
         <p className="mt-1 leading-[1.6] text-dim">
-          控制单次对话的执行预算与重复调用保护。保存后从下一条消息开始生效。
+          控制单次对话的执行预算、子智能体并发与重复调用保护。保存后从下一条消息开始生效。
         </p>
       </div>
 
@@ -220,6 +231,35 @@ export default function AiSettings(): React.JSX.Element {
                 />
                 <FieldDescription>
                   一次对话最多自动续接多少段，到顶停止。总调用上限约为“每段步数 × 段数”。
+                </FieldDescription>
+              </Field>
+            </FieldGroup>
+          </CardContent>
+        </Card>
+
+        <Card className="gap-5 py-5">
+          <CardHeader>
+            <CardTitle className="text-sm">子智能体</CardTitle>
+            <CardDescription className="text-[12px]">
+              控制同一根会话可以同时后台运行多少个子智能体。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <FieldGroup className="gap-5">
+              <Field>
+                <FieldLabel htmlFor="ai-max-active-subagents">并行子智能体上限</FieldLabel>
+                <Input
+                  id="ai-max-active-subagents"
+                  type="number"
+                  min={AI_RUNTIME_LIMITS.maxActiveSubagents.min}
+                  max={AI_RUNTIME_LIMITS.maxActiveSubagents.max}
+                  value={form.maxActiveSubagents}
+                  onChange={updateField('maxActiveSubagents')}
+                  required
+                />
+                <FieldDescription>
+                  同一棵委派树共享的并发容量，默认
+                  8。超过上限的新委派会被拒绝，等已有子智能体完成后再 委派。
                 </FieldDescription>
               </Field>
             </FieldGroup>
